@@ -48,6 +48,14 @@ your work.
   - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view;
   - **label** a version (F2, the *Label…* button or right-click), e.g. "Submitted HW3", and **pin** it so cleanup
     never removes it. New labels are pinned by default. *Only labeled or pinned* hides everything else.
+- **Export to Git.** *Export to Git…* in the history window turns a worksheet's history into commits in a Git
+  repository of your choice (a new folder is initialized for you). Each version becomes one commit, dated when it was
+  made, whose message lists the equations that changed; labeled versions get a tag such as `hw3-Submitted-HW3`.
+  By default it exports your saves, the file as first opened, manual snapshots and labeled or pinned versions; it can
+  include every automatic snapshot instead. Corrupt versions are never exported. Exporting again adds only newer
+  versions, and it can push to the repository's remote (e.g. a private GitHub repo) afterwards. It uses your own
+  `git` and its settings (name, email, commit signing), commits only the worksheet and a `.gitattributes` entry that
+  keeps `.xmcd` bytes exact, and needs Git for Windows on PATH.
 - **Compact storage.** Versions are stored gzip-compressed (byte-for-byte identical when read back), typically at a
   quarter of their size, so the default limit is 2000 versions per worksheet. Versions from older builds are compressed
   in the background at startup.

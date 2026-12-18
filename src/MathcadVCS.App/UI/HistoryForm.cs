@@ -28,6 +28,7 @@ internal sealed class HistoryForm : Form
     private readonly Button _reveal = new() { Text = "Show file", AutoSize = true };
     private readonly Button _labelBtn = new() { Text = "Label…", AutoSize = true };
     private readonly Button _pinBtn = new() { Text = "Pin", AutoSize = true };
+    private readonly Button _gitBtn = new() { Text = "Export to Git…", AutoSize = true };
     private readonly CheckBox _onlyMarked = new() { Text = "Only labeled or pinned", AutoSize = true, Padding = new Padding(8, 5, 0, 0) };
     private readonly ToolStripMenuItem _menuLabel = new("Label…") { ShortcutKeyDisplayString = "F2" };
     private readonly ToolStripMenuItem _menuPin = new("Pin");
@@ -55,7 +56,7 @@ internal sealed class HistoryForm : Form
         _versions.Columns.Add("Notes", 300);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = false };
-        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _onlyMarked]);
+        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _onlyMarked]);
 
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([
@@ -110,6 +111,7 @@ internal sealed class HistoryForm : Form
         _menuLabel.Click += (_, _) => EditLabel();
         _menuPin.Click += (_, _) => TogglePin();
         _onlyMarked.CheckedChanged += (_, _) => LoadVersions();
+        _gitBtn.Click += (_, _) => ExportToGit();
         _versions.KeyDown += (_, e) => { if (e.KeyCode == Keys.F2) { EditLabel(); e.Handled = true; } };
         UpdateSelection();
     }
@@ -377,6 +379,13 @@ internal sealed class HistoryForm : Form
             _status.Text = updated.Pinned ? $"Pinned {updated.Label ?? v.Id}" : updated.Label is null ? "Label removed" : $"Labeled \"{updated.Label}\"";
             foreach (ListViewItem item in _versions.Items) item.Selected = ((VersionEntry)item.Tag!).Id == v.Id;
         });
+    }
+
+    private void ExportToGit()
+    {
+        if (CurrentFile is not { } file) return;
+        using var dlg = new GitExportDialog(_store, _settings, file);
+        dlg.ShowDialog(this);
     }
 
     private void Reveal()

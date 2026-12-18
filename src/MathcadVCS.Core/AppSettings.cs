@@ -33,6 +33,14 @@ public sealed class AppSettings
     /// <summary>Show a warning (and take an immediate snapshot) when an equation error appears in an open sheet.</summary>
     public bool WarnOnEquationErrors { get; set; } = true;
 
+    /// <summary>Last folder used for "Export to Git".</summary>
+    public string LastGitExportDir { get; set; } = "";
+
+    [JsonConverter(typeof(JsonStringEnumConverter<ExportSelection>))]
+    public ExportSelection GitExportSelection { get; set; } = ExportSelection.SavesAndLabeled;
+
+    public bool GitExportPush { get; set; }
+
     /// <summary>Mathcad 15's own autosave folder; files that appear there are copied into history.</summary>
     public string MathcadAutosaveDir { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Mathsoft\Mathcad\14\Autosave");
