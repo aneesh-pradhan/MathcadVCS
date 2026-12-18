@@ -29,7 +29,7 @@ public enum VersionKind
     MathcadAutosave,
 }
 
-public sealed class VersionEntry
+public sealed record VersionEntry
 {
     public required string Id { get; init; }
     public required DateTimeOffset Time { get; init; }
@@ -47,14 +47,12 @@ public sealed class VersionEntry
     public bool Compressed { get; init; }
     /// <summary>Bytes on disk; equals <see cref="Size"/> for uncompressed versions.</summary>
     public long StoredSize { get; init; }
+    /// <summary>The user's own label for this version, e.g. "Submitted HW3".</summary>
+    public string? Label { get; init; }
+    /// <summary>Pinned versions are never removed by cleanup.</summary>
+    public bool Pinned { get; init; }
 
     [JsonIgnore] public bool IsGood => ValidationRules.IsGood(Status);
-
-    internal VersionEntry WithStorage(bool compressed, long storedSize) => new()
-    {
-        Id = Id, Time = Time, Kind = Kind, FileName = FileName, Size = Size, ContentHash = ContentHash, Status = Status,
-        Messages = Messages, RegionErrors = RegionErrors, Note = Note, Compressed = compressed, StoredSize = storedSize,
-    };
 }
 
 public sealed class TrackedFile
@@ -249,7 +247,8 @@ public sealed partial class HistoryStore
 
     /// <summary>
     /// Drops the oldest automatic versions (snapshots, save-free snapshots, Mathcad autosave copies) beyond the limit.
-    /// User saves, manual snapshots, baselines and pre-restore copies are kept, as is the newest good version.
+    /// User saves, manual snapshots, baselines, pre-restore copies and pinned versions are kept, as is the newest good
+    /// version.
     /// </summary>
     private void Prune(TrackedFile file)
     {
@@ -258,7 +257,7 @@ public sealed partial class HistoryStore
         if (all.Count <= MaxVersionsPerFile) return;
         var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
         var removable = all
-            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && e.Id != latestGood)
+            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && !e.Pinned && e.Id != latestGood)
             .OrderBy(e => e.Time)
             .Take(all.Count - MaxVersionsPerFile)
             .Select(e => e.Id)
@@ -268,10 +267,31 @@ public sealed partial class HistoryStore
         {
             try { File.Delete(VersionPath(file, e)); } catch (IOException) { }
         }
-        var keep = all.Where(e => !removable.Contains(e.Id)).OrderBy(e => e.Time)
-            .Select(e => JsonSerializer.Serialize(e, Json));
+        RewriteIndex(file, all.Where(e => !removable.Contains(e.Id)));
+    }
+
+    /// <summary>
+    /// Sets the user's label and pin on a stored version. An empty label removes it.
+    /// Returns the updated entry, or null if the version no longer exists.
+    /// </summary>
+    public VersionEntry? Annotate(TrackedFile file, string versionId, string? label, bool pinned)
+    {
+        lock (_gate)
+        {
+            var all = ListVersions(file).ToList();
+            var i = all.FindIndex(e => e.Id == versionId);
+            if (i < 0) return null;
+            all[i] = all[i] with { Label = string.IsNullOrWhiteSpace(label) ? null : label.Trim(), Pinned = pinned };
+            RewriteIndex(file, all);
+            return all[i];
+        }
+    }
+
+    /// <summary>Replaces the index atomically (write a temp file, then rename over the old one).</summary>
+    private void RewriteIndex(TrackedFile file, IEnumerable<VersionEntry> entries)
+    {
         var index = Path.Combine(file.Directory, "index.jsonl");
-        File.WriteAllLines(index + ".tmp", keep);
+        File.WriteAllLines(index + ".tmp", entries.OrderBy(e => e.Time).Select(e => JsonSerializer.Serialize(e, Json)));
         File.Move(index + ".tmp", index, overwrite: true);
     }
 
@@ -301,7 +321,7 @@ public sealed partial class HistoryStore
                     var bytes = File.ReadAllBytes(plainPath);
                     var (data, compressed) = Pack(bytes, Path.GetExtension(e.FileName));
                     if (!compressed || !Decompress(data).AsSpan().SequenceEqual(bytes)) { updated.Add(e); continue; }
-                    var packed = e.WithStorage(true, data.LongLength);
+                    var packed = e with { Compressed = true, StoredSize = data.LongLength };
                     var gzPath = VersionPath(file, packed);
                     File.WriteAllBytes(gzPath + ".tmp", data);
                     File.Move(gzPath + ".tmp", gzPath, overwrite: true);
@@ -311,9 +331,7 @@ public sealed partial class HistoryStore
                     saved += bytes.LongLength - data.LongLength;
                 }
                 if (originals.Count == 0) continue;
-                var index = Path.Combine(file.Directory, "index.jsonl");
-                File.WriteAllLines(index + ".tmp", updated.Select(e => JsonSerializer.Serialize(e, Json)));
-                File.Move(index + ".tmp", index, overwrite: true);
+                RewriteIndex(file, updated);
                 foreach (var p in originals)
                 {
                     try { File.Delete(p); } catch (IOException) { }

@@ -45,7 +45,9 @@ your work.
   - open any version as a copy in Mathcad;
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
-  - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view.
+  - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view;
+  - **label** a version (F2, the *Label…* button or right-click), e.g. "Submitted HW3", and **pin** it so cleanup
+    never removes it. New labels are pinned by default. *Only labeled or pinned* hides everything else.
 - **Compact storage.** Versions are stored gzip-compressed (byte-for-byte identical when read back), typically at a
   quarter of their size, so the default limit is 2000 versions per worksheet. Versions from older builds are compressed
   in the background at startup.
@@ -93,7 +95,7 @@ starts it. Rerun it after pulling changes to update the installed copy; version 
 
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
-`settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only automatic
+`settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only unpinned automatic
 snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod` (`Auto`, `SaveCopy` or `SaveFree`),
 `WarnOnEquationErrors` (true), `MathcadAutosaveDir`, `MathcadDir`, `HistoryDir`.
 

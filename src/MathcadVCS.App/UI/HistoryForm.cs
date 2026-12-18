@@ -26,6 +26,11 @@ internal sealed class HistoryForm : Form
     private readonly Button _compare = new() { Text = "Open in Worksheet Compare", AutoSize = true };
     private readonly Dictionary<(string, string), string[]> _diffCache = new();
     private readonly Button _reveal = new() { Text = "Show file", AutoSize = true };
+    private readonly Button _labelBtn = new() { Text = "Label…", AutoSize = true };
+    private readonly Button _pinBtn = new() { Text = "Pin", AutoSize = true };
+    private readonly CheckBox _onlyMarked = new() { Text = "Only labeled or pinned", AutoSize = true, Padding = new Padding(8, 5, 0, 0) };
+    private readonly ToolStripMenuItem _menuLabel = new("Label…") { ShortcutKeyDisplayString = "F2" };
+    private readonly ToolStripMenuItem _menuPin = new("Pin");
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
     public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths)
@@ -46,10 +51,22 @@ internal sealed class HistoryForm : Form
         _versions.Columns.Add("Kind", 110);
         _versions.Columns.Add("Check", 120);
         _versions.Columns.Add("Size", 70, HorizontalAlignment.Right);
+        _versions.Columns.Add("Label", 170);
         _versions.Columns.Add("Notes", 300);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = false };
-        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal]);
+        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _onlyMarked]);
+
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange([
+            _menuLabel, _menuPin, new ToolStripSeparator(),
+            new ToolStripMenuItem("Open copy in Mathcad", null, (_, _) => OpenCopy()),
+            new ToolStripMenuItem("Save copy as…", null, (_, _) => SaveCopyAs()),
+            new ToolStripMenuItem("Restore to original…", null, (_, _) => RestoreSelected()),
+            new ToolStripMenuItem("Show file", null, (_, _) => Reveal()),
+        ]);
+        menu.Opening += (_, e) => { if (SelectedVersions.Count != 1) e.Cancel = true; };
+        _versions.ContextMenuStrip = menu;
 
         var right = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
         right.Panel1.Controls.Add(_versions);
@@ -88,6 +105,12 @@ internal sealed class HistoryForm : Form
         _restoreBtn.Click += (_, _) => RestoreSelected();
         _compare.Click += (_, _) => CompareSelected();
         _reveal.Click += (_, _) => Reveal();
+        _labelBtn.Click += (_, _) => EditLabel();
+        _pinBtn.Click += (_, _) => TogglePin();
+        _menuLabel.Click += (_, _) => EditLabel();
+        _menuPin.Click += (_, _) => TogglePin();
+        _onlyMarked.CheckedChanged += (_, _) => LoadVersions();
+        _versions.KeyDown += (_, e) => { if (e.KeyCode == Keys.F2) { EditLabel(); e.Handled = true; } };
         UpdateSelection();
     }
 
@@ -103,8 +126,9 @@ internal sealed class HistoryForm : Form
         _files.Items.Clear();
         foreach (var f in _store.ListTracked())
         {
-            var n = _store.ListVersions(f).Count;
-            _files.Items.Add(new FileItem(f, $"{f.DisplayName}  ({n})"));
+            var versions = _store.ListVersions(f);
+            var pinned = versions.Count(v => v.Pinned);
+            _files.Items.Add(new FileItem(f, $"{f.DisplayName}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})"));
         }
         _files.EndUpdate();
         var idx = _files.Items.Cast<FileItem>().ToList().FindIndex(i => i.File.Key == keep);
@@ -129,7 +153,8 @@ internal sealed class HistoryForm : Form
         if (file is not null)
         {
             _path.Text = file.SourcePath;
-            foreach (var v in _store.ListVersions(file))
+            var all = _store.ListVersions(file);
+            foreach (var v in all.Where(v => !_onlyMarked.Checked || v.Pinned || v.Label is not null))
             {
                 var notes = string.Join("; ", new[] { v.Note, v.Messages.FirstOrDefault(),
                     v.RegionErrors.Count > 0 ? $"{v.RegionErrors.Count} region error(s)" : null }.Where(s => !string.IsNullOrEmpty(s)));
@@ -138,15 +163,17 @@ internal sealed class HistoryForm : Form
                     KindLabel(v.Kind),
                     StatusLabel(v.Status),
                     $"{v.Size / 1024.0:0.0} KB",
+                    (v.Pinned ? "📌 " : "") + (v.Label ?? ""),
                     notes,
                 ]) { Tag = v, ToolTipText = notes };
                 if (!v.IsGood) item.ForeColor = AppIcon.Alert;
                 else if (v.Status == ValidationStatus.DigestMismatch) item.ForeColor = Color.DarkGoldenrod;
-                else if (v.Kind == VersionKind.UserSave) item.Font = new Font(_versions.Font, FontStyle.Bold);
+                else if (v.Kind == VersionKind.UserSave || v.Label is not null) item.Font = new Font(_versions.Font, FontStyle.Bold);
                 item.Selected = keepIds.Contains(v.Id);
                 _versions.Items.Add(item);
             }
-            _status.Text = $"{_versions.Items.Count} versions · stored in {file.Directory}";
+            _status.Text = (_onlyMarked.Checked ? $"{_versions.Items.Count} of {all.Count} versions shown" : $"{all.Count} versions") +
+                           $" · stored in {file.Directory}";
         }
         else
         {
@@ -183,7 +210,8 @@ internal sealed class HistoryForm : Form
     {
         var sel = SelectedVersions;
         var file = CurrentFile;
-        _open.Enabled = _saveAs.Enabled = _reveal.Enabled = sel.Count == 1;
+        _open.Enabled = _saveAs.Enabled = _reveal.Enabled = _labelBtn.Enabled = _pinBtn.Enabled = _menuLabel.Enabled = _menuPin.Enabled = sel.Count == 1;
+        _pinBtn.Text = _menuPin.Text = sel is [{ Pinned: true }] ? "Unpin" : "Pin";
         _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) &&
                               !_settings.IsMathcadAutosaveFile(file.SourcePath);
         _compare.Enabled = (sel.Count is 1 or 2) && File.Exists(_settings.DiffToolPath);
@@ -193,6 +221,8 @@ internal sealed class HistoryForm : Form
         {
             var v = sel[0];
             var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status} · {SizeText(v)}" };
+            if (v.Label is not null || v.Pinned)
+                lines.Add((v.Label is null ? "" : $"Label: {v.Label}") + (v.Pinned ? (v.Label is null ? "" : " · ") + "📌 pinned (kept forever)" : ""));
             lines.AddRange(v.Messages.Select(m => "  " + m));
             if (v.RegionErrors.Count > 0) { lines.Add("Equation errors Mathcad reported at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
             if (v.Note is { } n) lines.Add("Note: " + n);
@@ -319,6 +349,33 @@ internal sealed class HistoryForm : Form
                 WorkingDirectory = Path.GetDirectoryName(_settings.DiffToolPath)!,
                 UseShellExecute = false,
             });
+        });
+    }
+
+    private void EditLabel()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        using var dlg = new LabelDialog($"the {KindLabel(v.Kind).ToLowerInvariant()} from {v.Time.LocalDateTime:g}", v.Label, v.Pinned);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        Annotate(file, v, dlg.LabelText, dlg.Pinned);
+    }
+
+    private void TogglePin()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        Annotate(file, v, v.Label, !v.Pinned);
+    }
+
+    private void Annotate(TrackedFile file, VersionEntry v, string? label, bool pinned)
+    {
+        Try(() =>
+        {
+            var updated = _store.Annotate(file, v.Id, label, pinned)
+                          ?? throw new InvalidOperationException("That version no longer exists (it may have been cleaned up).");
+            Log.Info($"Annotated {file.SourcePath} {v.Id}: label={updated.Label ?? "(none)"}, pinned={updated.Pinned}");
+            Reload(file); // reloads the versions and the pinned count in the file list
+            _status.Text = updated.Pinned ? $"Pinned {updated.Label ?? v.Id}" : updated.Label is null ? "Label removed" : $"Labeled \"{updated.Label}\"";
+            foreach (ListViewItem item in _versions.Items) item.Selected = ((VersionEntry)item.Tag!).Id == v.Id;
         });
     }
 
