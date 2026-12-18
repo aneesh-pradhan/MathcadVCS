@@ -16,6 +16,10 @@ public enum SnapshotMethod
 
 public sealed class AppSettings
 {
+    public const int MinPollSeconds = 2, MaxPollSeconds = 60;
+    public const int MinAutoSnapshotSeconds = 15, MaxAutoSnapshotSeconds = 3600;
+    public const int MinVersionsPerFile = 10, MaxVersionsPerFileLimit = 100_000;
+
     /// <summary>How often to check Mathcad for open worksheets and saved files.</summary>
     public int PollSeconds { get; set; } = 5;
 
@@ -72,28 +76,100 @@ public sealed class AppSettings
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    public static AppSettings Load()
+    public static AppSettings Load() => Load(SettingsPath);
+
+    public static AppSettings Load(string path)
     {
         try
         {
-            if (File.Exists(SettingsPath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), Json)?.Clamp() ?? new AppSettings();
+            if (File.Exists(path))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Json)?.Normalize() ?? new AppSettings();
         }
         catch (JsonException) { }
         return new AppSettings();
     }
 
-    public void Save()
+    public void Save() => Save(SettingsPath);
+
+    public void Save(string path)
     {
-        Directory.CreateDirectory(DataDir);
-        File.WriteAllText(SettingsPath, JsonSerializer.Serialize(Clamp(), Json));
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(Normalize(), Json));
+        File.Move(tmp, path, overwrite: true);
     }
 
-    private AppSettings Clamp()
+    /// <summary>Brings numbers into their allowed ranges and tidies folder paths.</summary>
+    public AppSettings Normalize()
     {
-        PollSeconds = Math.Clamp(PollSeconds, 2, 60);
-        AutoSnapshotSeconds = Math.Clamp(AutoSnapshotSeconds, 15, 3600);
-        MaxVersionsPerFile = Math.Clamp(MaxVersionsPerFile, 10, 100_000);
+        PollSeconds = Math.Clamp(PollSeconds, MinPollSeconds, MaxPollSeconds);
+        AutoSnapshotSeconds = Math.Clamp(AutoSnapshotSeconds, MinAutoSnapshotSeconds, MaxAutoSnapshotSeconds);
+        MaxVersionsPerFile = Math.Clamp(MaxVersionsPerFile, MinVersionsPerFile, MaxVersionsPerFileLimit);
+        HistoryDir = (HistoryDir ?? "").Trim();
+        MathcadDir = (MathcadDir ?? "").Trim();
+        MathcadAutosaveDir = (MathcadAutosaveDir ?? "").Trim();
+        LastGitExportDir ??= "";
         return this;
+    }
+
+    /// <summary>An independent copy, for editing in a dialog before the changes are applied.</summary>
+    public AppSettings Clone() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, Json), Json)!;
+
+    /// <summary>
+    /// Copies every setting from <paramref name="other"/> into this instance. The running services hold this instance,
+    /// so most changes take effect at their next use.
+    /// </summary>
+    public void CopyFrom(AppSettings other)
+    {
+        foreach (var p in typeof(AppSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            if (p is { CanRead: true, CanWrite: true }) p.SetValue(this, p.GetValue(other));
+    }
+
+    /// <summary>Problems that make the settings unusable; empty when they can be saved.</summary>
+    public IReadOnlyList<string> Problems()
+    {
+        var problems = new List<string>();
+        if (HistoryDir.Length > 0 && !IsRootedFolder(HistoryDir))
+            problems.Add("The history folder must be a full path, such as D:\\Mathcad history.");
+        if (MathcadAutosaveDir.Length > 0 && !IsRootedFolder(MathcadAutosaveDir))
+            problems.Add("Mathcad's autosave folder must be a full path.");
+        if (MathcadDir.Length == 0 || !IsRootedFolder(MathcadDir))
+            problems.Add("The Mathcad folder must be a full path.");
+        return problems;
+    }
+
+    /// <summary>Things worth a second look that don't stop the settings from being saved.</summary>
+    public IReadOnlyList<string> Warnings()
+    {
+        var warnings = new List<string>();
+        if (IsRootedFolder(MathcadDir) && !File.Exists(Path.Combine(MathcadDir, "mathcad.exe")))
+            warnings.Add($"mathcad.exe was not found in {MathcadDir}. Schema checks and Worksheet Compare need the right folder.");
+        if (MathcadAutosaveDir.Length > 0 && IsRootedFolder(MathcadAutosaveDir) && !Directory.Exists(MathcadAutosaveDir))
+            warnings.Add($"Mathcad's autosave folder {MathcadAutosaveDir} does not exist (yet); nothing will be copied until it does.");
+        return warnings;
+    }
+
+    /// <summary>Names of the changed settings that take effect only after MathcadVCS restarts.</summary>
+    public static IReadOnlyList<string> ChangesNeedingRestart(AppSettings before, AppSettings after)
+    {
+        var changes = new List<string>();
+        if (!SamePath(before.ResolvedHistoryDir, after.ResolvedHistoryDir)) changes.Add("history folder");
+        if (!SamePath(before.SchemaDir, after.SchemaDir)) changes.Add("Mathcad folder (schema checks)");
+        return changes;
+    }
+
+    private static bool IsRootedFolder(string path)
+    {
+        try { return Path.IsPathFullyQualified(path) && Path.GetFullPath(path).Length > 0; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
+    private static bool SamePath(string a, string b)
+    {
+        static string Norm(string p)
+        {
+            try { return Path.GetFullPath(p).TrimEnd('\\'); } catch (Exception) { return p.Trim(); }
+        }
+        return string.Equals(Norm(a), Norm(b), StringComparison.OrdinalIgnoreCase);
     }
 }

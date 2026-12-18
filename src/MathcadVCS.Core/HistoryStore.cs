@@ -250,24 +250,41 @@ public sealed partial class HistoryStore
     /// User saves, manual snapshots, baselines, pre-restore copies and pinned versions are kept, as is the newest good
     /// version.
     /// </summary>
-    private void Prune(TrackedFile file)
+    private int Prune(TrackedFile file)
     {
-        if (MaxVersionsPerFile <= 0) return;
         var all = ListVersions(file);
-        if (all.Count <= MaxVersionsPerFile) return;
-        var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
-        var removable = all
-            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && !e.Pinned && e.Id != latestGood)
-            .OrderBy(e => e.Time)
-            .Take(all.Count - MaxVersionsPerFile)
-            .Select(e => e.Id)
-            .ToHashSet();
-        if (removable.Count == 0) return;
+        var removable = Prunable(all, MaxVersionsPerFile);
+        if (removable.Count == 0) return 0;
         foreach (var e in all.Where(e => removable.Contains(e.Id)))
         {
             try { File.Delete(VersionPath(file, e)); } catch (IOException) { }
         }
         RewriteIndex(file, all.Where(e => !removable.Contains(e.Id)));
+        return removable.Count;
+    }
+
+    private static HashSet<string> Prunable(IReadOnlyList<VersionEntry> all, int max)
+    {
+        if (max <= 0 || all.Count <= max) return [];
+        var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
+        return all
+            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && !e.Pinned && e.Id != latestGood)
+            .OrderBy(e => e.Time)
+            .Take(all.Count - max)
+            .Select(e => e.Id)
+            .ToHashSet();
+    }
+
+    /// <summary>How many versions, across all worksheets, cleanup would remove under a limit of <paramref name="max"/>.</summary>
+    public int CountPrunable(int max)
+    {
+        lock (_gate) return ListTracked().Sum(f => Prunable(ListVersions(f), max).Count);
+    }
+
+    /// <summary>Applies the current limit to every worksheet now, instead of at each one's next new version.</summary>
+    public int PruneAll()
+    {
+        lock (_gate) return ListTracked().Sum(Prune);
     }
 
     /// <summary>

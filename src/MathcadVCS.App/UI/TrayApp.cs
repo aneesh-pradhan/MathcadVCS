@@ -20,7 +20,9 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _statusItem, _pauseItem, _startupItem, _warnItem;
     private readonly Dictionary<string, DateTimeOffset> _lastErrorWarning = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon _iconOk, _iconPaused, _iconAlert;
+    private readonly ToolStripMenuItem _intervalMenu, _methodMenu;
     private HistoryForm? _history;
+    private SettingsForm? _settingsForm;
     private readonly EventWaitHandle _showHistoryRequest = new(false, EventResetMode.AutoReset, Program.ShowHistoryEventName);
     private readonly RegisteredWaitHandle _showHistoryWait;
     private Action? _balloonClick;
@@ -43,16 +45,21 @@ internal sealed class TrayApp : ApplicationContext
         _startupItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup()) { Checked = IsStartupEnabled() };
         _warnItem = new ToolStripMenuItem("Warn about equation errors", null, (_, _) => ToggleWarnings()) { Checked = _settings.WarnOnEquationErrors };
 
+        _intervalMenu = BuildIntervalMenu();
+        _methodMenu = BuildMethodMenu();
+
         var menu = new ContextMenuStrip();
+        menu.Opening += (_, _) => SyncMenu();
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Version history…", null, (_, _) => ShowHistory()) { Font = new Font(menu.Font, FontStyle.Bold) });
         menu.Items.Add(new ToolStripMenuItem("Snapshot all open worksheets now", null, (_, _) => _service!.RequestSnapshotNow()));
         menu.Items.Add(_pauseItem);
-        menu.Items.Add(BuildIntervalMenu());
-        menu.Items.Add(BuildMethodMenu());
+        menu.Items.Add(_intervalMenu);
+        menu.Items.Add(_methodMenu);
         menu.Items.Add(_warnItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("Settings…", null, (_, _) => ShowSettings()));
         menu.Items.Add(new ToolStripMenuItem("Open history folder", null, (_, _) => OpenFolder(_store.Root)));
         menu.Items.Add(new ToolStripMenuItem("Open log", null, (_, _) => OpenFile(Log.PathName)));
         menu.Items.Add(_startupItem);
@@ -96,20 +103,23 @@ internal sealed class TrayApp : ApplicationContext
 
     private void Post(Action a) => _ui.Post(_ => a(), null);
 
+    private static readonly (string Label, int Seconds)[] IntervalPresets =
+        [("30 seconds", 30), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300), ("10 minutes", 600)];
+
     private ToolStripMenuItem BuildIntervalMenu()
     {
         var root = new ToolStripMenuItem("Auto-snapshot every");
-        foreach (var (label, secs) in new[] { ("30 seconds", 30), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300), ("10 minutes", 600) })
+        foreach (var (label, secs) in IntervalPresets)
         {
-            var item = new ToolStripMenuItem(label) { Checked = _settings.AutoSnapshotSeconds == secs, Tag = secs };
+            var item = new ToolStripMenuItem(label) { Tag = secs };
             item.Click += (_, _) =>
             {
                 _settings.AutoSnapshotSeconds = secs;
                 _settings.Save();
-                foreach (ToolStripMenuItem i in root.DropDownItems) i.Checked = (int)i.Tag! == secs;
             };
             root.DropDownItems.Add(item);
         }
+        root.DropDownItems.Add(new ToolStripMenuItem("Custom…", null, (_, _) => ShowSettings()));
         return root;
     }
 
@@ -123,16 +133,107 @@ internal sealed class TrayApp : ApplicationContext
                      ("Always save-free (equations only, never saves)", SnapshotMethod.SaveFree),
                  })
         {
-            var item = new ToolStripMenuItem(label) { Checked = _settings.SnapshotMethod == method, Tag = method };
+            var item = new ToolStripMenuItem(label) { Tag = method };
             item.Click += (_, _) =>
             {
                 _settings.SnapshotMethod = method;
                 _settings.Save();
-                foreach (ToolStripMenuItem i in root.DropDownItems) i.Checked = (SnapshotMethod)i.Tag! == method;
             };
             root.DropDownItems.Add(item);
         }
         return root;
+    }
+
+    /// <summary>Brings the menu's checkmarks in line with the settings, which the settings window can also change.</summary>
+    private void SyncMenu()
+    {
+        _pauseItem.Checked = _settings.AutoSnapshotPaused;
+        _warnItem.Checked = _settings.WarnOnEquationErrors;
+        _startupItem.Checked = IsStartupEnabled();
+        var preset = IntervalPresets.Any(p => p.Seconds == _settings.AutoSnapshotSeconds);
+        foreach (ToolStripMenuItem i in _intervalMenu.DropDownItems)
+        {
+            if (i.Tag is int secs) i.Checked = secs == _settings.AutoSnapshotSeconds;
+            else
+            {
+                i.Checked = !preset;
+                i.Text = preset ? "Custom…" : $"Custom ({FormatSeconds(_settings.AutoSnapshotSeconds)})…";
+            }
+        }
+        foreach (ToolStripMenuItem i in _methodMenu.DropDownItems) i.Checked = (SnapshotMethod)i.Tag! == _settings.SnapshotMethod;
+    }
+
+    private static string FormatSeconds(int secs) =>
+        secs < 60 ? $"{secs} s" : secs % 60 == 0 ? $"{secs / 60} min" : $"{secs / 60} min {secs % 60} s";
+
+    private void ShowSettings()
+    {
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.Activate();
+            return;
+        }
+        using var form = _settingsForm = new SettingsForm(_settings, _store, IsStartupEnabled());
+        try
+        {
+            if (form.ShowDialog() != DialogResult.OK || form.Result is not { } updated) return;
+            ApplySettings(updated, form.StartWithWindows, form.PruneNow);
+        }
+        finally { _settingsForm = null; }
+    }
+
+    private void ApplySettings(AppSettings updated, bool startWithWindows, bool pruneNow)
+    {
+        var before = _settings.Clone();
+        _settings.CopyFrom(updated);
+        try { _settings.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("Saving settings failed", ex);
+            MessageBox.Show($"The settings are in effect but could not be saved: {ex.Message}", "MathcadVCS",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        Log.Info($"Settings changed: poll {_settings.PollSeconds}s, auto-snapshot {_settings.AutoSnapshotSeconds}s, " +
+                 $"method {_settings.SnapshotMethod}, max {_settings.MaxVersionsPerFile}, paused {_settings.AutoSnapshotPaused}, " +
+                 $"warn {_settings.WarnOnEquationErrors}, history '{_settings.HistoryDir}', mathcad '{_settings.MathcadDir}', " +
+                 $"autosave '{_settings.MathcadAutosaveDir}'");
+
+        _store.MaxVersionsPerFile = _settings.MaxVersionsPerFile;
+        if (pruneNow)
+        {
+            Task.Run(() =>
+            {
+                try { Log.Info($"Removed {_store.PruneAll()} versions over the new limit of {_settings.MaxVersionsPerFile}"); }
+                catch (Exception ex) { Log.Error("Applying the new version limit failed", ex); }
+            });
+        }
+        if (startWithWindows != IsStartupEnabled()) ToggleStartup();
+        if (_tray.Icon != _iconAlert) _tray.Icon = _settings.AutoSnapshotPaused ? _iconPaused : _iconOk;
+        _service.PollNow(); // picks up a new poll interval, pause state or autosave folder straight away
+
+        if (AppSettings.ChangesNeedingRestart(before, _settings) is { Count: > 0 } changes)
+        {
+            var answer = MessageBox.Show($"The new {string.Join(" and ", changes)} takes effect when MathcadVCS restarts.\n\nRestart now?",
+                "MathcadVCS", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer == DialogResult.Yes) Restart();
+        }
+    }
+
+    private void Restart()
+    {
+        Log.Info("Restarting to apply settings");
+        try
+        {
+            System.Diagnostics.Process.Start(new ProcessStartInfo(Environment.ProcessPath!, Program.RestartArgument) { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Restart failed", ex);
+            MessageBox.Show($"Could not restart: {ex.Message}\nExit and start MathcadVCS again to apply the change.", "MathcadVCS",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        ExitThread();
     }
 
     private void OnStatus(string s)
@@ -328,6 +429,7 @@ internal sealed class TrayApp : ApplicationContext
         _showHistoryRequest.Dispose();
         _service.Dispose();
         _history?.Close();
+        _settingsForm?.Close();
         _tray.Visible = false;
         _tray.Dispose();
         Log.Info("MathcadVCS exiting");

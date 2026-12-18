@@ -56,6 +56,11 @@ your work.
   versions, and it can push to the repository's remote (e.g. a private GitHub repo) afterwards. It uses your own
   `git` and its settings (name, email, commit signing), commits only the worksheet and a `.gitattributes` entry that
   keeps `.xmcd` bytes exact, and needs Git for Windows on PATH.
+- **Settings window.** *Settings…* in the tray menu sets the snapshot interval, how often Mathcad is checked, the
+  snapshot method, equation-error warnings, how many versions to keep, the history folder, Mathcad's install and
+  autosave folders, and starting with Windows. Changes apply at once, except a new history or Mathcad folder, which
+  takes a restart (offered on OK). Lowering the version limit says how many old automatic snapshots it would remove,
+  and asks whether to remove them now or as each worksheet next changes.
 - **Compact storage.** Versions are stored gzip-compressed (byte-for-byte identical when read back), typically at a
   quarter of their size, so the default limit is 2000 versions per worksheet. Versions from older builds are compressed
   in the background at startup.
@@ -103,7 +108,7 @@ starts it. Rerun it after pulling changes to update the installed copy; version 
 
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
-`settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only unpinned automatic
+Everything below can be changed in the *Settings…* window; `settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only unpinned automatic
 snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod` (`Auto`, `SaveCopy` or `SaveFree`),
 `WarnOnEquationErrors` (true), `MathcadAutosaveDir`, `MathcadDir`, `HistoryDir`.
 
