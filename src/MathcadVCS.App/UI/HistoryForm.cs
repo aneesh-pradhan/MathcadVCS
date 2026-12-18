@@ -1,0 +1,291 @@
+using System.Diagnostics;
+using MathcadVCS.Core;
+
+namespace MathcadVCS.App.UI;
+
+/// <summary>Lists tracked worksheets and their versions; restore, open, compare.</summary>
+internal sealed class HistoryForm : Form
+{
+    private readonly HistoryStore _store;
+    private readonly RestoreService _restore;
+    private readonly AppSettings _settings;
+    private readonly Func<IReadOnlyList<string>> _openPaths;
+
+    private readonly ListBox _files = new() { Dock = DockStyle.Fill, IntegralHeight = false, DisplayMember = nameof(FileItem.Label) };
+    private readonly ListView _versions = new()
+    {
+        Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true,
+        ShowItemToolTips = true,
+    };
+    private readonly Label _path = new() { Dock = DockStyle.Top, AutoEllipsis = true, Height = 22, Padding = new Padding(4, 4, 4, 0) };
+    private readonly TextBox _details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font(FontFamily.GenericMonospace, 9f) };
+    private readonly Button _open = new() { Text = "Open copy in Mathcad", AutoSize = true };
+    private readonly Button _saveAs = new() { Text = "Save copy as…", AutoSize = true };
+    private readonly Button _restoreBtn = new() { Text = "Restore to original…", AutoSize = true };
+    private readonly Button _compare = new() { Text = "Compare", AutoSize = true };
+    private readonly Button _reveal = new() { Text = "Show file", AutoSize = true };
+    private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+
+    public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths)
+    {
+        _store = store;
+        _restore = restore;
+        _settings = settings;
+        _openPaths = openPaths;
+
+        Text = "MathcadVCS · Version history";
+        Icon = AppIcon.Create(AppIcon.Ok);
+        StartPosition = FormStartPosition.CenterScreen;
+        Size = new Size(1000, 620);
+        MinimumSize = new Size(700, 400);
+        Font = new Font("Segoe UI", 9f);
+
+        _versions.Columns.Add("When", 150);
+        _versions.Columns.Add("Kind", 110);
+        _versions.Columns.Add("Check", 120);
+        _versions.Columns.Add("Size", 70, HorizontalAlignment.Right);
+        _versions.Columns.Add("Notes", 300);
+
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = false };
+        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal]);
+
+        var right = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
+        right.Panel1.Controls.Add(_versions);
+        right.Panel2.Controls.Add(_details);
+
+        var rightHost = new Panel { Dock = DockStyle.Fill };
+        rightHost.Controls.Add(right);
+        rightHost.Controls.Add(_path);
+        rightHost.Controls.Add(buttons);
+
+        var leftHost = new Panel { Dock = DockStyle.Fill };
+        leftHost.Controls.Add(_files);
+        leftHost.Controls.Add(new Label { Text = "Worksheets", Dock = DockStyle.Top, Height = 22, Padding = new Padding(4, 4, 4, 0), Font = new Font(Font, FontStyle.Bold) });
+
+        var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
+        split.Panel1.Controls.Add(leftHost);
+        split.Panel2.Controls.Add(rightHost);
+
+        var statusStrip = new StatusStrip();
+        statusStrip.Items.Add(_status);
+
+        Controls.Add(split);
+        Controls.Add(statusStrip);
+
+        Load += (_, _) =>
+        {
+            split.SplitterDistance = 240;
+            right.SplitterDistance = Math.Max(100, right.Height - 140);
+        };
+
+        _files.SelectedIndexChanged += (_, _) => LoadVersions();
+        _versions.SelectedIndexChanged += (_, _) => UpdateSelection();
+        _versions.DoubleClick += (_, _) => OpenCopy();
+        _open.Click += (_, _) => OpenCopy();
+        _saveAs.Click += (_, _) => SaveCopyAs();
+        _restoreBtn.Click += (_, _) => RestoreSelected();
+        _compare.Click += (_, _) => CompareSelected();
+        _reveal.Click += (_, _) => Reveal();
+        UpdateSelection();
+    }
+
+    private TrackedFile? CurrentFile => (_files.SelectedItem as FileItem)?.File;
+
+    private List<VersionEntry> SelectedVersions =>
+        _versions.SelectedItems.Cast<ListViewItem>().Select(i => (VersionEntry)i.Tag!).ToList();
+
+    public void Reload(TrackedFile? select = null)
+    {
+        var keep = select?.Key ?? CurrentFile?.Key;
+        _files.BeginUpdate();
+        _files.Items.Clear();
+        foreach (var f in _store.ListTracked())
+        {
+            var n = _store.ListVersions(f).Count;
+            _files.Items.Add(new FileItem(f, $"{f.DisplayName}  ({n})"));
+        }
+        _files.EndUpdate();
+        var idx = _files.Items.Cast<FileItem>().ToList().FindIndex(i => i.File.Key == keep);
+        if (idx < 0 && _files.Items.Count > 0) idx = 0;
+        if (idx >= 0) _files.SelectedIndex = idx; else LoadVersions();
+    }
+
+    public void OnVersionStored(TrackedFile file, VersionEntry entry)
+    {
+        if (!Visible) return;
+        if (CurrentFile?.Key == file.Key) LoadVersions();
+        else if (!_files.Items.Cast<FileItem>().Any(i => i.File.Key == file.Key)) Reload();
+        _status.Text = $"New {entry.Kind} of {file.DisplayName} at {entry.Time:T}";
+    }
+
+    private void LoadVersions()
+    {
+        var keepIds = SelectedVersions.Select(v => v.Id).ToHashSet();
+        _versions.BeginUpdate();
+        _versions.Items.Clear();
+        var file = CurrentFile;
+        if (file is not null)
+        {
+            _path.Text = file.SourcePath;
+            foreach (var v in _store.ListVersions(file))
+            {
+                var notes = string.Join("; ", new[] { v.Note, v.Messages.FirstOrDefault(),
+                    v.RegionErrors.Count > 0 ? $"{v.RegionErrors.Count} region error(s)" : null }.Where(s => !string.IsNullOrEmpty(s)));
+                var item = new ListViewItem([
+                    v.Time.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                    KindLabel(v.Kind),
+                    StatusLabel(v.Status),
+                    $"{v.Size / 1024.0:0.0} KB",
+                    notes,
+                ]) { Tag = v, ToolTipText = notes };
+                if (!v.IsGood) item.ForeColor = AppIcon.Alert;
+                else if (v.Status == ValidationStatus.DigestMismatch) item.ForeColor = Color.DarkGoldenrod;
+                else if (v.Kind == VersionKind.UserSave) item.Font = new Font(_versions.Font, FontStyle.Bold);
+                item.Selected = keepIds.Contains(v.Id);
+                _versions.Items.Add(item);
+            }
+            _status.Text = $"{_versions.Items.Count} versions · stored in {file.Directory}";
+        }
+        else
+        {
+            _path.Text = "No worksheets tracked yet. Open or save a worksheet in Mathcad 15.";
+        }
+        _versions.EndUpdate();
+        UpdateSelection();
+    }
+
+    private static string KindLabel(VersionKind k) => k switch
+    {
+        VersionKind.AutoSnapshot => "Auto snapshot",
+        VersionKind.ManualSnapshot => "Manual snapshot",
+        VersionKind.UserSave => "Your save",
+        VersionKind.Baseline => "When opened",
+        VersionKind.PreRestore => "Before restore",
+        _ => k.ToString(),
+    };
+
+    private static string StatusLabel(ValidationStatus s) => s switch
+    {
+        ValidationStatus.Valid => "OK",
+        ValidationStatus.NoDigest => "OK (no digest)",
+        ValidationStatus.DigestMismatch => "OK (digest differs)",
+        ValidationStatus.SchemaInvalid => "⚠ Schema errors",
+        ValidationStatus.Malformed => "⚠ Corrupt",
+        ValidationStatus.Unsupported => "Not checked",
+        _ => s.ToString(),
+    };
+
+    private void UpdateSelection()
+    {
+        var sel = SelectedVersions;
+        var file = CurrentFile;
+        _open.Enabled = _saveAs.Enabled = _reveal.Enabled = sel.Count == 1;
+        _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath);
+        _compare.Enabled = (sel.Count is 1 or 2) && File.Exists(_settings.DiffToolPath);
+        _compare.Text = sel.Count == 2 ? "Compare selected" : "Compare with previous";
+        if (sel.Count == 1)
+        {
+            var v = sel[0];
+            var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status}" };
+            lines.AddRange(v.Messages.Select(m => "  " + m));
+            if (v.RegionErrors.Count > 0) { lines.Add("Region errors reported by Mathcad at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
+            if (v.Note is { } n) lines.Add("Note: " + n);
+            _details.Text = string.Join(Environment.NewLine, lines);
+        }
+        else _details.Text = sel.Count == 0 ? "" : $"{sel.Count} versions selected.";
+    }
+
+    private void OpenCopy()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        Try(() =>
+        {
+            var path = _restore.MakeTempCopy(file, v);
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            _status.Text = $"Opened a copy: {path}";
+        });
+    }
+
+    private void SaveCopyAs()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        using var dlg = new SaveFileDialog
+        {
+            Filter = "Mathcad worksheet (*.xmcd;*.xmcdz)|*.xmcd;*.xmcdz|All files|*.*",
+            FileName = $"{Path.GetFileNameWithoutExtension(v.FileName)} ({v.Time:yyyy-MM-dd HH.mm}){Path.GetExtension(v.FileName)}",
+        };
+        if (!RestoreService.IsUntitled(file.SourcePath)) dlg.InitialDirectory = Path.GetDirectoryName(file.SourcePath);
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+            Try(() => { _restore.SaveCopy(file, v, dlg.FileName); _status.Text = $"Saved {dlg.FileName}"; });
+    }
+
+    private void RestoreSelected()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        if (_openPaths().Any(p => string.Equals(p, file.SourcePath, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(this, $"{file.DisplayName} is open in Mathcad.\n\nClose it there first (don't save), then restore. " +
+                "Otherwise Mathcad would overwrite the restored file on its next save.", "Close the worksheet first",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var warn = v.IsGood ? "" : $"\n\nWarning: this version failed its integrity check ({v.Status}).";
+        if (MessageBox.Show(this, $"Replace\n{file.SourcePath}\nwith the version from {v.Time.LocalDateTime:F}?\n\n" +
+                "The current file is saved in history first, so you can undo this." + warn,
+                "Restore version", MessageBoxButtons.OKCancel, v.IsGood ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK) return;
+        Try(() =>
+        {
+            _restore.RestoreToOriginal(file, v);
+            _status.Text = $"Restored {file.DisplayName} to {v.Time.LocalDateTime:T}";
+            LoadVersions();
+        });
+    }
+
+    private void CompareSelected()
+    {
+        if (CurrentFile is not { } file) return;
+        var sel = SelectedVersions;
+        VersionEntry older, newer;
+        if (sel.Count == 2) { (older, newer) = sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]); }
+        else if (sel.Count == 1)
+        {
+            var all = _store.ListVersions(file);
+            var prev = all.SkipWhile(e => e.Id != sel[0].Id).Skip(1).FirstOrDefault();
+            if (prev is null) { _status.Text = "This is the oldest version; nothing to compare with."; return; }
+            (older, newer) = (prev, sel[0]);
+        }
+        else return;
+        Try(() =>
+        {
+            var left = _restore.MakeTempCopy(file, older);
+            var right = _restore.MakeTempCopy(file, newer);
+            Process.Start(new ProcessStartInfo(_settings.DiffToolPath)
+            {
+                ArgumentList = { left, right },
+                WorkingDirectory = Path.GetDirectoryName(_settings.DiffToolPath)!,
+                UseShellExecute = false,
+            });
+        });
+    }
+
+    private void Reveal()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
+        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_store.VersionPath(file, v)}\"") { UseShellExecute = true });
+    }
+
+    private void Try(Action a)
+    {
+        try { a(); }
+        catch (Exception ex)
+        {
+            Log.Error("History action failed", ex);
+            MessageBox.Show(this, ex.Message, "MathcadVCS", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private sealed record FileItem(TrackedFile File, string Label)
+    {
+        public override string ToString() => Label;
+    }
+}

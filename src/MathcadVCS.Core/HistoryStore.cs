@@ -1,0 +1,241 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace MathcadVCS.Core;
+
+public enum VersionKind
+{
+    /// <summary>Taken by MathcadVCS from the open worksheet (Mathcad SaveAs to a private path).</summary>
+    AutoSnapshot,
+    /// <summary>Snapshot the user asked for from the tray menu.</summary>
+    ManualSnapshot,
+    /// <summary>The file on disk changed because the user saved in Mathcad.</summary>
+    UserSave,
+    /// <summary>The file as it was on disk when MathcadVCS first saw it open.</summary>
+    Baseline,
+    /// <summary>Copy of the on-disk file taken right before a restore overwrote it.</summary>
+    PreRestore,
+}
+
+public sealed class VersionEntry
+{
+    public required string Id { get; init; }
+    public required DateTimeOffset Time { get; init; }
+    public required VersionKind Kind { get; init; }
+    public required string FileName { get; init; }
+    public required long Size { get; init; }
+    /// <summary>Hash of the content with volatile metadata removed; used to skip duplicate versions.</summary>
+    public required string ContentHash { get; init; }
+    public required ValidationStatus Status { get; init; }
+    public List<string> Messages { get; init; } = [];
+    /// <summary>Math regions Mathcad reported as errored at snapshot time (only for snapshots).</summary>
+    public List<string> RegionErrors { get; init; } = [];
+    public string? Note { get; set; }
+
+    [JsonIgnore] public bool IsGood => ValidationRules.IsGood(Status);
+}
+
+public sealed class TrackedFile
+{
+    public required string Key { get; init; }
+    /// <summary>Full path of the original worksheet, or "Untitled:N" for never-saved sheets.</summary>
+    public required string SourcePath { get; init; }
+    public required string Directory { get; init; }
+    public string DisplayName => Path.GetFileName(SourcePath) is { Length: > 0 } n ? n : SourcePath;
+}
+
+/// <summary>
+/// Plain-file version store. Layout:
+/// <code>
+/// root/
+///   &lt;name&gt;_&lt;pathhash&gt;/
+///     source.json          { "sourcePath": ... }
+///     index.jsonl          one VersionEntry per line, append-only
+///     versions/&lt;id&gt;.xmcd   the stored bytes, untouched
+/// </code>
+/// Files are never modified after writing, so a crash mid-write can at worst lose the newest entry.
+/// </summary>
+public sealed partial class HistoryStore
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private readonly object _gate = new();
+    public string Root { get; }
+    public int MaxVersionsPerFile { get; set; }
+
+    public HistoryStore(string root, int maxVersionsPerFile = 500)
+    {
+        Root = root;
+        MaxVersionsPerFile = maxVersionsPerFile;
+        System.IO.Directory.CreateDirectory(root);
+    }
+
+    public static string KeyFor(string sourcePath)
+    {
+        var normalized = sourcePath.Trim().ToLowerInvariant();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..10];
+        var name = Path.GetFileNameWithoutExtension(sourcePath);
+        if (string.IsNullOrEmpty(name)) name = sourcePath;
+        name = UnsafeChars().Replace(name, "_");
+        if (name.Length > 40) name = name[..40];
+        return $"{name}_{hash}";
+    }
+
+    public TrackedFile Track(string sourcePath)
+    {
+        var key = KeyFor(sourcePath);
+        var dir = Path.Combine(Root, key);
+        lock (_gate)
+        {
+            System.IO.Directory.CreateDirectory(Path.Combine(dir, "versions"));
+            var meta = Path.Combine(dir, "source.json");
+            if (!File.Exists(meta))
+                File.WriteAllText(meta, JsonSerializer.Serialize(new SourceMeta(sourcePath), Json));
+        }
+        return new TrackedFile { Key = key, SourcePath = sourcePath, Directory = dir };
+    }
+
+    public IReadOnlyList<TrackedFile> ListTracked()
+    {
+        var result = new List<TrackedFile>();
+        foreach (var dir in System.IO.Directory.EnumerateDirectories(Root))
+        {
+            var meta = Path.Combine(dir, "source.json");
+            if (!File.Exists(meta)) continue;
+            try
+            {
+                var m = JsonSerializer.Deserialize<SourceMeta>(File.ReadAllText(meta), Json);
+                if (m is not null) result.Add(new TrackedFile { Key = Path.GetFileName(dir), SourcePath = m.SourcePath, Directory = dir });
+            }
+            catch (JsonException) { /* skip damaged metadata */ }
+        }
+        return result.OrderBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public IReadOnlyList<VersionEntry> ListVersions(TrackedFile file)
+    {
+        var index = Path.Combine(file.Directory, "index.jsonl");
+        if (!File.Exists(index)) return [];
+        var list = new List<VersionEntry>();
+        string[] lines;
+        lock (_gate) lines = File.ReadAllLines(index);
+        foreach (var line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                var e = JsonSerializer.Deserialize<VersionEntry>(line, Json);
+                if (e is not null && File.Exists(VersionPath(file, e))) list.Add(e);
+            }
+            catch (JsonException) { /* a torn last line after a crash; ignore */ }
+        }
+        return list.OrderByDescending(e => e.Time).ToList();
+    }
+
+    public VersionEntry? Latest(TrackedFile file) => ListVersions(file).FirstOrDefault();
+
+    public VersionEntry? LatestGood(TrackedFile file) => ListVersions(file).FirstOrDefault(e => e.IsGood);
+
+    public string VersionPath(TrackedFile file, VersionEntry e) =>
+        Path.Combine(file.Directory, "versions", e.Id + Path.GetExtension(e.FileName));
+
+    /// <summary>
+    /// Stores a version unless its content matches the newest stored version.
+    /// Returns the stored entry, or null if it was a duplicate.
+    /// </summary>
+    public VersionEntry? Add(TrackedFile file, byte[] bytes, VersionKind kind, ValidationResult validation,
+        IEnumerable<string>? regionErrors = null, string? note = null, DateTimeOffset? time = null, bool force = false)
+    {
+        var contentHash = ContentHash(bytes);
+        lock (_gate)
+        {
+            if (!force && Latest(file) is { } last && last.ContentHash == contentHash) return null;
+
+            var now = time ?? DateTimeOffset.Now;
+            var ext = Path.GetExtension(file.SourcePath);
+            if (string.IsNullOrEmpty(ext) || ext.Contains(':')) ext = ".xmcd";
+            var entry = new VersionEntry
+            {
+                Id = $"{now:yyyyMMdd-HHmmss-fff}-{kind}",
+                Time = now,
+                Kind = kind,
+                FileName = Path.GetFileNameWithoutExtension(file.DisplayName) + ext,
+                Size = bytes.LongLength,
+                ContentHash = contentHash,
+                Status = validation.Status,
+                Messages = validation.Messages.ToList(),
+                RegionErrors = regionErrors?.ToList() ?? [],
+                Note = note,
+            };
+            var path = VersionPath(file, entry);
+            var tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, path, overwrite: true);
+            File.AppendAllText(Path.Combine(file.Directory, "index.jsonl"), JsonSerializer.Serialize(entry, Json) + Environment.NewLine);
+            Prune(file);
+            return entry;
+        }
+    }
+
+    /// <summary>
+    /// Drops the oldest automatic snapshots beyond the limit. User saves, baselines and pre-restore copies are kept,
+    /// as is the newest good version.
+    /// </summary>
+    private void Prune(TrackedFile file)
+    {
+        if (MaxVersionsPerFile <= 0) return;
+        var all = ListVersions(file);
+        if (all.Count <= MaxVersionsPerFile) return;
+        var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
+        var removable = all
+            .Where(e => e.Kind == VersionKind.AutoSnapshot && e.Id != latestGood)
+            .OrderBy(e => e.Time)
+            .Take(all.Count - MaxVersionsPerFile)
+            .Select(e => e.Id)
+            .ToHashSet();
+        if (removable.Count == 0) return;
+        foreach (var e in all.Where(e => removable.Contains(e.Id)))
+        {
+            try { File.Delete(VersionPath(file, e)); } catch (IOException) { }
+        }
+        var keep = all.Where(e => !removable.Contains(e.Id)).OrderBy(e => e.Time)
+            .Select(e => JsonSerializer.Serialize(e, Json));
+        var index = Path.Combine(file.Directory, "index.jsonl");
+        File.WriteAllLines(index + ".tmp", keep);
+        File.Move(index + ".tmp", index, overwrite: true);
+    }
+
+    /// <summary>
+    /// Hash that ignores what Mathcad rewrites on every save (the digest PI and the revision/version GUIDs),
+    /// so two saves of an unchanged sheet count as the same content.
+    /// </summary>
+    public static string ContentHash(byte[] bytes)
+    {
+        var text = Encoding.UTF8.GetString(bytes);
+        if (text.Contains("<worksheet", StringComparison.Ordinal))
+        {
+            text = DigestLine().Replace(text, string.Empty);
+            text = IdentityInfo().Replace(text, string.Empty);
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    private sealed record SourceMeta(string SourcePath);
+
+    [GeneratedRegex(@"[^A-Za-z0-9._-]")]
+    private static partial Regex UnsafeChars();
+
+    [GeneratedRegex(@"<\?validation-md5-digest[^?]*\?>\r?\n?")]
+    private static partial Regex DigestLine();
+
+    [GeneratedRegex(@"<identityInfo>.*?</identityInfo>", RegexOptions.Singleline)]
+    private static partial Regex IdentityInfo();
+}

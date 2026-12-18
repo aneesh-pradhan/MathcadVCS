@@ -1,0 +1,51 @@
+namespace MathcadVCS.Core;
+
+public sealed class RestoreService(HistoryStore store, WorksheetValidator validator)
+{
+    /// <summary>
+    /// Writes a stored version back to the worksheet's original path. The file currently on disk is first
+    /// stored as a <see cref="VersionKind.PreRestore"/> version, so a restore can always be undone.
+    /// The caller must make sure the worksheet is not open in Mathcad (Mathcad would overwrite it on its next save).
+    /// </summary>
+    public void RestoreToOriginal(TrackedFile file, VersionEntry version)
+    {
+        if (IsUntitled(file.SourcePath))
+            throw new InvalidOperationException("This sheet was never saved, so it has no original file. Use \"Save copy as…\" instead.");
+        var bytes = File.ReadAllBytes(store.VersionPath(file, version));
+        if (File.Exists(file.SourcePath))
+        {
+            var current = WorksheetValidator.ReadShared(file.SourcePath);
+            store.Add(file, current, VersionKind.PreRestore, validator.ValidateBytes(current, Path.GetExtension(file.SourcePath)),
+                note: $"On-disk file before restoring {version.Id}", force: true);
+        }
+        AtomicWrite(file.SourcePath, bytes);
+    }
+
+    /// <summary>Copies a stored version to any path (e.g. to open it side by side).</summary>
+    public string SaveCopy(TrackedFile file, VersionEntry version, string destinationPath)
+    {
+        AtomicWrite(destinationPath, File.ReadAllBytes(store.VersionPath(file, version)));
+        return destinationPath;
+    }
+
+    /// <summary>A readable temp-folder copy named after the worksheet and version time.</summary>
+    public string MakeTempCopy(TrackedFile file, VersionEntry version)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "MathcadVCS");
+        Directory.CreateDirectory(dir);
+        var baseName = Path.GetFileNameWithoutExtension(version.FileName);
+        var path = Path.Combine(dir, $"{baseName} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){Path.GetExtension(version.FileName)}");
+        return SaveCopy(file, version, path);
+    }
+
+    public static bool IsUntitled(string sourcePath) => !Path.IsPathRooted(sourcePath);
+
+    private static void AtomicWrite(string path, byte[] bytes)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(dir);
+        var tmp = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        File.WriteAllBytes(tmp, bytes);
+        File.Move(tmp, path, overwrite: true);
+    }
+}
