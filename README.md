@@ -50,6 +50,15 @@ dotnet publish src/MathcadVCS.App -c Release -r win-x64 --self-contained false -
 
 The tray menu has "Start with Windows" to launch it at login.
 
+To install for everyday use, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+It publishes a Release build to `%LOCALAPPDATA%\Programs\MathcadVCS`, registers it to start with Windows, and
+starts it. Rerun it after pulling changes to update the installed copy; version history is kept.
+
 ## Where things are stored
 
 | What | Where |
