@@ -18,7 +18,12 @@ access: the automation server and the file format were enough.
   so late binding can't see their members. `MathcadInterfaces.cs` declares them with IIDs and member order read from
   `automation.tlb`.
   - `IMathcadRegion2.MathInterface.XML` gives a math region's content as XML, read live and **without saving**.
-  - `HasError` and `ErrorMsg` report Mathcad's error state for the region.
+  - `HasError` and `ErrorMsg` report Mathcad's error state for the region. Verified live: `bad := nope + 1`
+    gives `HasError = true`. `ErrorMsg` is not the on-screen text but tab-separated tokens,
+    `bad_variable\tdoc_mc_nope\tdoc_mc_nope\t\tvalue_zone\t`: an error code, then its arguments prefixed
+    `doc_mc_`, then a `*_zone` marker. `RegionErrorText` turns this into "undefined variable: nope".
+  - The flag is set only after Mathcad evaluates the region. A snapshot taken right after the user leaves an
+    equation can therefore miss its error; the next snapshot reports it.
   - `IMathcadRegion3.ToString()` returns E_NOTIMPL.
 - Enum values (`automation.tlb`):
   - `MCFileFormat`: `mcXMCD = 20`, `mcXMCDZ = 21`

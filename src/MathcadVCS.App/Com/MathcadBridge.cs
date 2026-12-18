@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using MathcadVCS.Core;
 
 namespace MathcadVCS.App.Com;
 
@@ -94,8 +95,7 @@ internal sealed class MathcadBridge : IDisposable
                 {
                     if (math.HasError)
                     {
-                        var msg = math.ErrorMsg;
-                        errors.Add($"Region at ({region.X}, {region.Y}): {(string.IsNullOrWhiteSpace(msg) ? "error" : msg)}");
+                        errors.Add($"Region at ({region.X}, {region.Y}): {RegionErrorText.Format(math.ErrorMsg)}");
                     }
                 }
                 finally { Marshal.ReleaseComObject(math); }
