@@ -1,0 +1,119 @@
+using MathcadVCS.Core;
+
+namespace MathcadVCS.Tests;
+
+public class MathTextTests
+{
+    private const string Ns = "xmlns:ml=\"http://schemas.mathsoft.com/math30\"";
+
+    private static string AddNs(string inner) => MathText.Render(inner.Insert(inner.IndexOf('>') - (inner[inner.IndexOf('>') - 1] == '/' ? 1 : 0), " " + Ns));
+
+    private static string Id(string n) => $"<ml:id xml:space=\"preserve\">{n}</ml:id>";
+    private static string Real(string v) => $"<ml:real>{v}</ml:real>";
+    private static string Apply(string op, params string[] args) => $"<ml:apply><ml:{op}/>{string.Concat(args)}</ml:apply>";
+
+    [Fact]
+    public void Definitions_and_arithmetic()
+    {
+        Assert.Equal("F := m·a + 1", AddNs($"<ml:define>{Id("F")}{Apply("plus", Apply("mult", Id("m"), Id("a")), Real("1"))}</ml:define>"));
+        Assert.Equal("bad := nope + 1", AddNs($"<ml:define>{Id("bad")}{Apply("plus", Id("nope"), Real("1"))}</ml:define>"));
+    }
+
+    [Fact]
+    public void Parentheses_follow_precedence()
+    {
+        Assert.Equal("a·(b + c)", AddNs(Apply("mult", Id("a"), Apply("plus", Id("b"), Id("c")))));
+        Assert.Equal("a − (b − c)", AddNs(Apply("minus", Id("a"), Apply("minus", Id("b"), Id("c")))));
+        Assert.Equal("(a + b)^2", AddNs(Apply("pow", Apply("plus", Id("a"), Id("b")), Real("2"))));
+        Assert.Equal("−x^2", AddNs(Apply("neg", Apply("pow", Id("x"), Real("2")))));
+    }
+
+    [Fact]
+    public void Functions_evaluation_subscripts_and_matrices()
+    {
+        Assert.Equal("f(x) := x^2",
+            AddNs($"<ml:define><ml:function>{Id("f")}<ml:boundVars>{Id("x")}</ml:boundVars></ml:function>{Apply("pow", Id("x"), Real("2"))}</ml:define>"));
+        Assert.Equal("f(3) = 9", AddNs($"<ml:eval><ml:apply>{Id("f")}{Real("3")}</ml:apply><ml:result>{Real("9")}</ml:result></ml:eval>"));
+        Assert.Equal("v.max", AddNs("<ml:id xml:space=\"preserve\" subscript=\"max\">v</ml:id>"));
+        Assert.Equal("[1 2; 3 4]", AddNs($"<ml:matrix rows=\"2\" cols=\"2\">{Real("1")}{Real("3")}{Real("2")}{Real("4")}</ml:matrix>"));
+        Assert.Equal("A[i, j]", AddNs(Apply("indexer", Id("A"), Id("i"), Id("j"))));
+        Assert.Equal("i := 0..10", AddNs($"<ml:define>{Id("i")}<ml:range>{Real("0")}{Real("10")}</ml:range></ml:define>"));
+    }
+
+    [Fact]
+    public void Unknown_elements_still_render_readably()
+    {
+        Assert.Equal("summation(k, 1, n, k)", AddNs(Apply("summation", Id("k"), Real("1"), Id("n"), Id("k"))));
+    }
+
+    [Fact]
+    public void Live_xml_from_Mathcad_renders()
+    {
+        Assert.Equal("bad2 := zzz·2", MathText.Render(
+            "<ml:define xmlns:ml=\"http://schemas.mathsoft.com/math30\">\n <ml:id xml:space=\"preserve\">bad2</ml:id>\n <ml:apply>\n  <ml:mult/>\n  <ml:id xml:space=\"preserve\">zzz</ml:id>\n  <ml:real>2</ml:real>\n </ml:apply>\n</ml:define>"));
+    }
+}
+
+public class WorksheetDiffTests
+{
+    private const string Ml = "http://schemas.mathsoft.com/math30";
+
+    private static string Sheet(params string[] regions) =>
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<worksheet version=\"3.0.3\" xmlns=\"http://schemas.mathsoft.com/worksheet30\" " +
+        $"xmlns:ml=\"{Ml}\"><regions>{string.Concat(regions)}</regions></worksheet>";
+
+    private static int _id;
+
+    private static string Eq(double left, double top, string name, string value, string? error = null) =>
+        $"<region region-id=\"{++_id}\" left=\"{left}\" top=\"{top}\" width=\"40\" height=\"12\"><math{(error is null ? "" : $" error=\"{error}\"")}>" +
+        $"<ml:define><ml:id xml:space=\"preserve\">{name}</ml:id><ml:real>{value}</ml:real></ml:define></math><rendering item-idref=\"{_id}\"/></region>";
+
+    private static string Text(double left, double top, string words) =>
+        $"<region region-id=\"{++_id}\" left=\"{left}\" top=\"{top}\" width=\"80\" height=\"12\"><text><p style=\"Normal\">{words}</p></text></region>";
+
+    [Fact]
+    public void Reports_added_removed_changed_and_unchanged()
+    {
+        var older = Sheet(Eq(10, 10, "a", "1"), Eq(10, 40, "b", "2"), Eq(10, 70, "c", "3"), Text(200, 10, "Problem 1"));
+        var newer = Sheet(Eq(10, 10, "a", "1"), Eq(10, 40, "b", "5"), Eq(10, 100, "d", "4", "This variable is undefined."), Text(200, 10, "Problem 1"));
+
+        var diff = WorksheetDiff.Compare(older, newer);
+
+        Assert.Equal(2, diff.Unchanged);
+        Assert.Equal("1 changed, 1 added, 1 removed", diff.Summary);
+        Assert.Equal(new[]
+        {
+            "~ b := 2   →   b := 5",
+            "− c := 3",
+            "+ d := 4   ⚠ This variable is undefined.",
+        }, diff.Lines());
+    }
+
+    [Fact]
+    public void Ids_and_pictures_do_not_matter_but_moves_are_reported()
+    {
+        var older = Sheet(Eq(10, 10, "a", "1"), Eq(10, 40, "b", "2"));
+        var newer = Sheet(Eq(10, 10, "a", "1"), Eq(10, 200, "b", "2")); // fresh ids and pictures; b moved down
+        var diff = WorksheetDiff.Compare(older, newer);
+        Assert.Equal(1, diff.Unchanged);
+        Assert.Equal("1 moved", diff.Summary);
+        Assert.Equal(["↕ moved: b := 2"], diff.Lines());
+    }
+
+    [Fact]
+    public void Edited_text_and_unnamed_equations_pair_by_position()
+    {
+        var older = Sheet(Text(10, 10, "Part a"), $"<region region-id=\"90\" left=\"10\" top=\"40\" width=\"1\" height=\"1\"><math><ml:id xml:space=\"preserve\">x</ml:id></math></region>");
+        var newer = Sheet(Text(10, 12, "Part a, revised"), $"<region region-id=\"91\" left=\"12\" top=\"40\" width=\"1\" height=\"1\"><math><ml:id xml:space=\"preserve\">y</ml:id></math></region>");
+        Assert.Equal(new[] { "~ [text] Part a   →   Part a, revised", "~ x   →   y" }, WorksheetDiff.Compare(older, newer).Lines());
+    }
+
+    [Fact]
+    public void Identical_sheets_have_no_changes()
+    {
+        var s = Sheet(Eq(10, 10, "a", "1"), Text(10, 40, "hello"));
+        var diff = WorksheetDiff.Compare(s, s);
+        Assert.Empty(diff.Items);
+        Assert.Equal("No changes to equations or text.", diff.Summary);
+    }
+}

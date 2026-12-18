@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -42,8 +43,18 @@ public sealed class VersionEntry
     /// <summary>Math regions Mathcad reported as errored at snapshot time (only for snapshots).</summary>
     public List<string> RegionErrors { get; init; } = [];
     public string? Note { get; set; }
+    /// <summary>The stored file is gzip-compressed (versions/&lt;id&gt;.xmcd.gz). <see cref="Size"/> is the original size.</summary>
+    public bool Compressed { get; init; }
+    /// <summary>Bytes on disk; equals <see cref="Size"/> for uncompressed versions.</summary>
+    public long StoredSize { get; init; }
 
     [JsonIgnore] public bool IsGood => ValidationRules.IsGood(Status);
+
+    internal VersionEntry WithStorage(bool compressed, long storedSize) => new()
+    {
+        Id = Id, Time = Time, Kind = Kind, FileName = FileName, Size = Size, ContentHash = ContentHash, Status = Status,
+        Messages = Messages, RegionErrors = RegionErrors, Note = Note, Compressed = compressed, StoredSize = storedSize,
+    };
 }
 
 public sealed class TrackedFile
@@ -62,7 +73,8 @@ public sealed class TrackedFile
 ///   &lt;name&gt;_&lt;pathhash&gt;/
 ///     source.json          { "sourcePath": ... }
 ///     index.jsonl          one VersionEntry per line, append-only
-///     versions/&lt;id&gt;.xmcd   the stored bytes, untouched
+///     versions/&lt;id&gt;.xmcd.gz   the stored bytes, gzip-compressed (byte-for-byte identical once decompressed);
+///                             older versions and .xmcdz files are stored as plain &lt;id&gt;.xmcd / .xmcdz
 /// </code>
 /// Files are never modified after writing, so a crash mid-write can at worst lose the newest entry.
 /// </summary>
@@ -78,7 +90,7 @@ public sealed partial class HistoryStore
     public string Root { get; }
     public int MaxVersionsPerFile { get; set; }
 
-    public HistoryStore(string root, int maxVersionsPerFile = 500)
+    public HistoryStore(string root, int maxVersionsPerFile = 2000)
     {
         Root = root;
         MaxVersionsPerFile = maxVersionsPerFile;
@@ -151,10 +163,42 @@ public sealed partial class HistoryStore
 
     public VersionEntry? LatestGood(TrackedFile file) => ListVersions(file).FirstOrDefault(e => e.IsGood);
 
+    /// <summary>Path of the stored file. Read it with <see cref="ReadVersion"/>: it may be compressed.</summary>
     public string VersionPath(TrackedFile file, VersionEntry e) =>
-        Path.Combine(file.Directory, "versions", e.Id + Path.GetExtension(e.FileName));
+        Path.Combine(file.Directory, "versions", e.Id + Path.GetExtension(e.FileName) + (e.Compressed ? ".gz" : ""));
 
-    public byte[] ReadVersion(TrackedFile file, VersionEntry e) => File.ReadAllBytes(VersionPath(file, e));
+    /// <summary>The version's original bytes, decompressed if needed.</summary>
+    public byte[] ReadVersion(TrackedFile file, VersionEntry e)
+    {
+        var stored = File.ReadAllBytes(VersionPath(file, e));
+        return e.Compressed ? Decompress(stored) : stored;
+    }
+
+    /// <summary>
+    /// Worksheet XML is very repetitive (styles, settings, base64 pictures), so versions are stored gzip-compressed,
+    /// typically at a fifth of their size or less. .xmcdz files are already zip archives and are stored as they are.
+    /// </summary>
+    private static (byte[] Data, bool Compressed) Pack(byte[] bytes, string extension)
+    {
+        if (extension.Equals(".xmcdz", StringComparison.OrdinalIgnoreCase) || bytes.Length < 256) return (bytes, false);
+        var packed = Compress(bytes);
+        return packed.Length < bytes.Length ? (packed, true) : (bytes, false);
+    }
+
+    private static byte[] Compress(byte[] bytes)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.SmallestSize, leaveOpen: true)) gz.Write(bytes);
+        return ms.ToArray();
+    }
+
+    private static byte[] Decompress(byte[] bytes)
+    {
+        using var gz = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+        using var ms = new MemoryStream();
+        gz.CopyTo(ms);
+        return ms.ToArray();
+    }
 
     /// <summary>
     /// Stores a version unless its content matches the newest stored version. When <paramref name="regionErrors"/>
@@ -177,6 +221,7 @@ public sealed partial class HistoryStore
             var now = time ?? DateTimeOffset.Now;
             var ext = extension ?? Path.GetExtension(file.SourcePath);
             if (string.IsNullOrEmpty(ext) || ext.Contains(':')) ext = ".xmcd";
+            var (stored, compressed) = Pack(bytes, ext);
             var entry = new VersionEntry
             {
                 Id = $"{now:yyyyMMdd-HHmmss-fff}-{kind}",
@@ -189,10 +234,12 @@ public sealed partial class HistoryStore
                 Messages = validation.Messages.ToList(),
                 RegionErrors = errors ?? [],
                 Note = note,
+                Compressed = compressed,
+                StoredSize = stored.LongLength,
             };
             var path = VersionPath(file, entry);
             var tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, bytes);
+            File.WriteAllBytes(tmp, stored);
             File.Move(tmp, path, overwrite: true);
             File.AppendAllText(Path.Combine(file.Directory, "index.jsonl"), JsonSerializer.Serialize(entry, Json) + Environment.NewLine);
             Prune(file);
@@ -226,6 +273,54 @@ public sealed partial class HistoryStore
         var index = Path.Combine(file.Directory, "index.jsonl");
         File.WriteAllLines(index + ".tmp", keep);
         File.Move(index + ".tmp", index, overwrite: true);
+    }
+
+    /// <summary>
+    /// Compresses versions stored before compression existed. Each file is compressed, checked by decompressing it, and
+    /// recorded in the index before the uncompressed original is deleted, so an interruption at any point loses
+    /// nothing (at worst an orphaned .gz is left and redone next time).
+    /// </summary>
+    /// <returns>Number of versions compressed and bytes saved.</returns>
+    public (int Versions, long BytesSaved) CompressExisting(CancellationToken cancel = default)
+    {
+        var count = 0;
+        long saved = 0;
+        foreach (var file in ListTracked())
+        {
+            if (cancel.IsCancellationRequested) break;
+            lock (_gate)
+            {
+                var all = ListVersions(file).OrderBy(e => e.Time).ToList();
+                if (!all.Any(e => !e.Compressed)) continue;
+                var updated = new List<VersionEntry>(all.Count);
+                var originals = new List<string>();
+                foreach (var e in all)
+                {
+                    if (e.Compressed || cancel.IsCancellationRequested) { updated.Add(e); continue; }
+                    var plainPath = VersionPath(file, e);
+                    var bytes = File.ReadAllBytes(plainPath);
+                    var (data, compressed) = Pack(bytes, Path.GetExtension(e.FileName));
+                    if (!compressed || !Decompress(data).AsSpan().SequenceEqual(bytes)) { updated.Add(e); continue; }
+                    var packed = e.WithStorage(true, data.LongLength);
+                    var gzPath = VersionPath(file, packed);
+                    File.WriteAllBytes(gzPath + ".tmp", data);
+                    File.Move(gzPath + ".tmp", gzPath, overwrite: true);
+                    updated.Add(packed);
+                    originals.Add(plainPath);
+                    count++;
+                    saved += bytes.LongLength - data.LongLength;
+                }
+                if (originals.Count == 0) continue;
+                var index = Path.Combine(file.Directory, "index.jsonl");
+                File.WriteAllLines(index + ".tmp", updated.Select(e => JsonSerializer.Serialize(e, Json)));
+                File.Move(index + ".tmp", index, overwrite: true);
+                foreach (var p in originals)
+                {
+                    try { File.Delete(p); } catch (IOException) { }
+                }
+            }
+        }
+        return (count, saved);
     }
 
     /// <summary>

@@ -21,6 +21,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Dictionary<string, DateTimeOffset> _lastErrorWarning = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon _iconOk, _iconPaused, _iconAlert;
     private HistoryForm? _history;
+    private readonly EventWaitHandle _showHistoryRequest = new(false, EventResetMode.AutoReset, Program.ShowHistoryEventName);
+    private readonly RegisteredWaitHandle _showHistoryWait;
     private Action? _balloonClick;
 
     public TrayApp()
@@ -76,6 +78,20 @@ internal sealed class TrayApp : ApplicationContext
         _service.MathcadCrashed += e => Post(() => OnCrash(e));
         _service.MathcadNotResponding += e => Post(() => OnNotResponding(e));
         _service.Start();
+
+        _showHistoryWait = ThreadPool.RegisterWaitForSingleObject(_showHistoryRequest,
+            (_, _) => Post(() => ShowHistory()), null, Timeout.Infinite, executeOnlyOnce: false);
+
+        // Compress versions stored by older builds, in the background; the store's lock keeps this safe alongside polling.
+        Task.Run(() =>
+        {
+            try
+            {
+                var (n, saved) = _store.CompressExisting();
+                if (n > 0) Log.Info($"Compressed {n} older versions, saving {saved / 1024.0 / 1024.0:0.0} MB");
+            }
+            catch (Exception ex) { Log.Error("Compressing older versions failed", ex); }
+        });
     }
 
     private void Post(Action a) => _ui.Post(_ => a(), null);
@@ -308,6 +324,8 @@ internal sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        _showHistoryWait.Unregister(null);
+        _showHistoryRequest.Dispose();
         _service.Dispose();
         _history?.Close();
         _tray.Visible = false;

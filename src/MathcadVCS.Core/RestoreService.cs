@@ -11,7 +11,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     {
         if (IsUntitled(file.SourcePath))
             throw new InvalidOperationException("This sheet was never saved, so it has no original file. Use \"Save copy as…\" instead.");
-        var bytes = File.ReadAllBytes(store.VersionPath(file, version));
+        var bytes = store.ReadVersion(file, version);
         if (File.Exists(file.SourcePath))
         {
             var current = WorksheetValidator.ReadShared(file.SourcePath);
@@ -24,7 +24,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     /// <summary>Copies a stored version to any path (e.g. to open it side by side).</summary>
     public string SaveCopy(TrackedFile file, VersionEntry version, string destinationPath)
     {
-        AtomicWrite(destinationPath, File.ReadAllBytes(store.VersionPath(file, version)));
+        AtomicWrite(destinationPath, store.ReadVersion(file, version));
         return destinationPath;
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Xml;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.App.UI;
@@ -22,7 +23,8 @@ internal sealed class HistoryForm : Form
     private readonly Button _open = new() { Text = "Open copy in Mathcad", AutoSize = true };
     private readonly Button _saveAs = new() { Text = "Save copy as…", AutoSize = true };
     private readonly Button _restoreBtn = new() { Text = "Restore to original…", AutoSize = true };
-    private readonly Button _compare = new() { Text = "Compare", AutoSize = true };
+    private readonly Button _compare = new() { Text = "Open in Worksheet Compare", AutoSize = true };
+    private readonly Dictionary<(string, string), string[]> _diffCache = new();
     private readonly Button _reveal = new() { Text = "Show file", AutoSize = true };
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
@@ -75,7 +77,7 @@ internal sealed class HistoryForm : Form
         Load += (_, _) =>
         {
             split.SplitterDistance = 240;
-            right.SplitterDistance = Math.Max(100, right.Height - 140);
+            right.SplitterDistance = Math.Max(120, right.Height * 11 / 20);
         };
 
         _files.SelectedIndexChanged += (_, _) => LoadVersions();
@@ -185,17 +187,63 @@ internal sealed class HistoryForm : Form
         _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) &&
                               !_settings.IsMathcadAutosaveFile(file.SourcePath);
         _compare.Enabled = (sel.Count is 1 or 2) && File.Exists(_settings.DiffToolPath);
-        _compare.Text = sel.Count == 2 ? "Compare selected" : "Compare with previous";
+        _compare.Text = sel.Count == 2 ? "Open both in Worksheet Compare" : "Open in Worksheet Compare";
+        if (file is null || sel.Count == 0) { _details.Text = ""; return; }
         if (sel.Count == 1)
         {
             var v = sel[0];
-            var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status}" };
+            var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status} · {SizeText(v)}" };
             lines.AddRange(v.Messages.Select(m => "  " + m));
             if (v.RegionErrors.Count > 0) { lines.Add("Equation errors Mathcad reported at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
             if (v.Note is { } n) lines.Add("Note: " + n);
+            lines.Add("");
+            var prev = _store.ListVersions(file).SkipWhile(e => e.Id != v.Id).Skip(1).FirstOrDefault();
+            if (prev is null) lines.Add("This is the oldest version.");
+            else
+            {
+                lines.Add($"Changes since the previous version ({KindLabel(prev.Kind).ToLowerInvariant()}, {prev.Time.LocalDateTime:g}):");
+                lines.AddRange(DiffLines(file, prev, v));
+            }
             _details.Text = string.Join(Environment.NewLine, lines);
         }
-        else _details.Text = sel.Count == 0 ? "" : $"{sel.Count} versions selected.";
+        else if (sel.Count == 2)
+        {
+            var (older, newer) = sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]);
+            var lines = new List<string>
+            {
+                $"Changes from {KindLabel(older.Kind).ToLowerInvariant()} ({older.Time.LocalDateTime:g}) to {KindLabel(newer.Kind).ToLowerInvariant()} ({newer.Time.LocalDateTime:g}):",
+            };
+            lines.AddRange(DiffLines(file, older, newer));
+            _details.Text = string.Join(Environment.NewLine, lines);
+        }
+        else _details.Text = $"{sel.Count} versions selected. Select one to see what it changed, or two to compare them.";
+    }
+
+    private static string SizeText(VersionEntry v) =>
+        v.Compressed ? $"{v.Size / 1024.0:0.0} KB ({v.StoredSize / 1024.0:0.0} KB stored)" : $"{v.Size / 1024.0:0.0} KB";
+
+    /// <summary>The equation/text change list between two versions, cached since versions never change.</summary>
+    private string[] DiffLines(TrackedFile file, VersionEntry older, VersionEntry newer)
+    {
+        if (_diffCache.TryGetValue((older.Id, newer.Id), out var cached)) return cached;
+        string[] result;
+        try
+        {
+            var a = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, older), Path.GetExtension(older.FileName));
+            var b = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, newer), Path.GetExtension(newer.FileName));
+            if (a is null || b is null) result = ["  (Can't compare: not an XML worksheet.)"];
+            else
+            {
+                var diff = WorksheetDiff.Compare(a, b);
+                result = [$"  {diff.Summary}" + (diff.Unchanged > 0 ? $" · {diff.Unchanged} unchanged" : ""), .. diff.Lines().Select(l => "  " + l)];
+            }
+        }
+        catch (Exception ex) when (ex is XmlException or InvalidDataException or IOException)
+        {
+            result = [$"  (Can't compare: one of these versions is not readable. {ex.Message})"];
+        }
+        _diffCache[(older.Id, newer.Id)] = result;
+        return result;
     }
 
     private void OpenCopy()

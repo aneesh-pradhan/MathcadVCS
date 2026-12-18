@@ -1,3 +1,4 @@
+using System.Text;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.Tests;
@@ -29,7 +30,7 @@ public class HistoryStoreTests : IDisposable
         var list = s.ListVersions(f);
         Assert.Equal(2, list.Count);
         Assert.Equal(VersionKind.UserSave, list[0].Kind);
-        Assert.Equal(Fixtures.Worksheet("b"), File.ReadAllText(s.VersionPath(f, list[0])));
+        Assert.Equal(Fixtures.Worksheet("b"), Encoding.UTF8.GetString(s.ReadVersion(f, list[0])));
     }
 
     [Fact]
@@ -101,7 +102,7 @@ public class HistoryStoreTests : IDisposable
         Add(s, f, Fixtures.Worksheet("good"), at: t);
         Add(s, f, Fixtures.Worksheet("bad")[..50], VersionKind.UserSave, t.AddSeconds(1));
         Assert.False(s.Latest(f)!.IsGood);
-        Assert.Equal(Fixtures.Worksheet("good"), File.ReadAllText(s.VersionPath(f, s.LatestGood(f)!)));
+        Assert.Equal(Fixtures.Worksheet("good"), Encoding.UTF8.GetString(s.ReadVersion(f, s.LatestGood(f)!)));
     }
     [Fact]
     public void Same_content_with_new_equation_errors_is_stored_again()
@@ -126,7 +127,7 @@ public class HistoryStoreTests : IDisposable
         var bytes = Fixtures.Bytes(Fixtures.Worksheet("a"));
         var e = s.Add(f, bytes, VersionKind.AutoSnapshot, _validator.ValidateBytes(bytes, ".xmcd"), extension: ".xmcd")!;
         Assert.Equal("legacy.xmcd", e.FileName);
-        Assert.EndsWith(".xmcd", s.VersionPath(f, e));
+        Assert.Contains(".xmcd", s.VersionPath(f, e));
     }
 
     [Fact]
@@ -169,7 +170,7 @@ public class RestoreServiceTests : IDisposable
         Assert.Equal(good, File.ReadAllBytes(original));
         var pre = store.ListVersions(f).Single(e => e.Kind == VersionKind.PreRestore);
         Assert.Equal(ValidationStatus.Malformed, pre.Status);
-        Assert.Equal(Fixtures.Worksheet("corrupted")[..60], File.ReadAllText(store.VersionPath(f, pre)));
+        Assert.Equal(Fixtures.Worksheet("corrupted")[..60], Encoding.UTF8.GetString(store.ReadVersion(f, pre)));
     }
 
     [Fact]

@@ -23,7 +23,7 @@ public sealed class AppSettings
     public int AutoSnapshotSeconds { get; set; } = 120;
 
     /// <summary>Automatic snapshots kept per worksheet (user saves are always kept).</summary>
-    public int MaxVersionsPerFile { get; set; } = 500;
+    public int MaxVersionsPerFile { get; set; } = 2000;
 
     public bool AutoSnapshotPaused { get; set; }
 

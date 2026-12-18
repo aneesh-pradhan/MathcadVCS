@@ -31,11 +31,24 @@ your work.
 - **Recovers work after a close.** Because Mathcad clears its own "unsaved changes" flag when a copy is saved (see
   below), MathcadVCS watches for a sheet being closed while its newest edits exist only in a snapshot, and offers to
   write them back.
-- **History window.** Double-click the tray icon to browse versions per worksheet. From there you can:
+- **History window.** Double-click the tray icon (or launch MathcadVCS again) to browse versions per worksheet.
+  Selecting a version lists what changed since the previous one, equation by equation:
+
+  ```
+  1 changed, 1 added · 10 unchanged
+  ~ F := m·a   →   F := m·a + 1
+  + v := F/m   ⚠ This variable is undefined.
+  ```
+
+  Select two versions to compare them instead. Text regions are compared too; plots and pictures are reported as
+  changed when their content differs. From the window you can also:
   - open any version as a copy in Mathcad;
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
-  - compare two versions in Mathcad's own *Worksheet Compare* tool.
+  - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view.
+- **Compact storage.** Versions are stored gzip-compressed (byte-for-byte identical when read back), typically at a
+  quarter of their size, so the default limit is 2000 versions per worksheet. Versions from older builds are compressed
+  in the background at startup.
 
 ## Requirements
 
@@ -73,14 +86,14 @@ starts it. Rerun it after pulling changes to update the installed copy; version 
 
 | What | Where |
 |---|---|
-| Versions | `%LOCALAPPDATA%\MathcadVCS\history\<sheet>_<hash>\versions\` |
+| Versions | `%LOCALAPPDATA%\MathcadVCS\history\<sheet>_<hash>\versions\` (`.xmcd.gz`; open them from the history window, or decompress with any gzip tool) |
 | Version index | `...\index.jsonl` (one JSON line per version) |
 | Settings | `%LOCALAPPDATA%\MathcadVCS\settings.json` |
 | Log | `%LOCALAPPDATA%\MathcadVCS\log.txt` |
 
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
-`settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (500; only automatic
+`settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only automatic
 snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod` (`Auto`, `SaveCopy` or `SaveFree`),
 `WarnOnEquationErrors` (true), `MathcadAutosaveDir`, `MathcadDir`, `HistoryDir`.
 
