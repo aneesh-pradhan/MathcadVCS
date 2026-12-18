@@ -103,6 +103,45 @@ public class HistoryStoreTests : IDisposable
         Assert.False(s.Latest(f)!.IsGood);
         Assert.Equal(Fixtures.Worksheet("good"), File.ReadAllText(s.VersionPath(f, s.LatestGood(f)!)));
     }
+    [Fact]
+    public void Same_content_with_new_equation_errors_is_stored_again()
+    {
+        var s = new HistoryStore(_root);
+        var f = s.Track(@"C:\hw\lab1.xmcd");
+        var bytes = Fixtures.Bytes(Fixtures.Worksheet("a"));
+        var v = _validator.ValidateBytes(bytes, ".xmcd");
+        Assert.NotNull(s.Add(f, bytes, VersionKind.AutoSnapshot, v, regionErrors: []));
+        Assert.Null(s.Add(f, bytes, VersionKind.AutoSnapshot, v, regionErrors: []));
+        var flagged = s.Add(f, bytes, VersionKind.LiveExtract, v, regionErrors: ["Region at (1, 2): undefined variable: x"]);
+        Assert.NotNull(flagged);
+        Assert.Equal(["Region at (1, 2): undefined variable: x"], s.Latest(f)!.RegionErrors);
+        Assert.Null(s.Add(f, bytes, VersionKind.UserSave, v)); // a plain disk capture still dedups on content
+    }
+
+    [Fact]
+    public void Extension_override_names_the_stored_file()
+    {
+        var s = new HistoryStore(_root);
+        var f = s.Track(@"C:\hw\legacy.mcd");
+        var bytes = Fixtures.Bytes(Fixtures.Worksheet("a"));
+        var e = s.Add(f, bytes, VersionKind.AutoSnapshot, _validator.ValidateBytes(bytes, ".xmcd"), extension: ".xmcd")!;
+        Assert.Equal("legacy.xmcd", e.FileName);
+        Assert.EndsWith(".xmcd", s.VersionPath(f, e));
+    }
+
+    [Fact]
+    public void Pruning_drops_old_save_free_snapshots_and_autosave_copies_but_keeps_saves()
+    {
+        var s = new HistoryStore(_root, maxVersionsPerFile: 10);
+        var f = s.Track(@"C:\hw\lab1.xmcd");
+        var t0 = DateTimeOffset.Now;
+        Add(s, f, Fixtures.Worksheet("save"), VersionKind.UserSave, t0);
+        for (var i = 0; i < 15; i++)
+            Add(s, f, Fixtures.Worksheet("v" + i), i % 2 == 0 ? VersionKind.LiveExtract : VersionKind.MathcadAutosave, t0.AddSeconds(i + 1));
+        var list = s.ListVersions(f);
+        Assert.Equal(10, list.Count);
+        Assert.Contains(list, e => e.Kind == VersionKind.UserSave);
+    }
 }
 
 public class RestoreServiceTests : IDisposable
@@ -143,4 +182,5 @@ public class RestoreServiceTests : IDisposable
         var v = store.Add(f, b, VersionKind.AutoSnapshot, validator.ValidateBytes(b, ".xmcd"))!;
         Assert.Throws<InvalidOperationException>(() => new RestoreService(store, validator).RestoreToOriginal(f, v));
     }
+
 }

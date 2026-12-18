@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using MathcadVCS.App.Com;
 using MathcadVCS.Core;
 
@@ -6,36 +7,60 @@ namespace MathcadVCS.App.Services;
 
 internal sealed record CorruptSaveEvent(TrackedFile File, VersionEntry Bad, VersionEntry? LastGood);
 internal sealed record UnsavedWorkEvent(TrackedFile File, VersionEntry Snapshot);
-internal sealed record RegionErrorsEvent(TrackedFile File, IReadOnlyList<string> Errors);
+
+/// <summary>New equation errors appeared in an open sheet. <paramref name="Backup"/> is the snapshot taken because of
+/// them (null when snapshots are paused or the snapshot failed).</summary>
+internal sealed record EquationErrorsEvent(TrackedFile File, IReadOnlyList<string> Errors, IReadOnlyList<string> NewErrors, VersionEntry? Backup);
+
+/// <summary>A sheet that was open when Mathcad crashed or stopped responding, with the newest good version we hold.</summary>
+internal sealed record RecoverableSheet(TrackedFile File, VersionEntry? Latest, bool HadUnsavedChanges);
+internal sealed record CrashEvent(int? ExitCode, IReadOnlyList<RecoverableSheet> Sheets);
 
 /// <summary>
 /// The poll loop. Runs on its own STA thread because Mathcad's COM server must be called from a single apartment
 /// and calls can block while Mathcad is busy; keeping them off the UI thread keeps the tray responsive.
 ///
-/// Each poll, for every open worksheet:
-///  1. If the file on disk changed (the user saved), store it as a UserSave and validate it; alert on corruption.
-///  2. If the sheet has unsaved changes and the auto-snapshot interval has passed, SaveAs a copy into history.
-///  3. Remember when our SaveAs cleared Mathcad's "needs save" flag; if the sheet is then closed without the user
-///     saving or editing again, the only copy of that work is ours, so raise <see cref="UnsavedWorkOnClose"/>.
+/// Each poll:
+///  1. Copy any new file in Mathcad's own autosave folder into history.
+///  2. For every open worksheet:
+///     a. If the file on disk changed (the user saved), store it as a UserSave and validate it; alert on corruption.
+///     b. While the sheet is being edited, scan it for equation errors. New errors trigger an immediate save-free
+///        snapshot and a warning, because a sheet Mathcad cannot evaluate is the kind that can crash on save.
+///     c. If the sheet has unsaved changes and the interval has passed, snapshot it: a saved copy (SaveAs to a private
+///        path) normally, a save-free snapshot (live equations merged into the newest stored version) while the sheet
+///        has errors, if saving fails, or if the user chose save-free snapshots.
+///     d. Remember when our SaveAs cleared Mathcad's "needs save" flag; if the sheet is then closed without the user
+///        saving or editing again, the only copy of that work is ours, so raise <see cref="UnsavedWorkOnClose"/>.
+///  3. If Mathcad disappears with a non-zero exit code, it crashed: raise <see cref="MathcadCrashed"/> with the newest
+///     version of every sheet that was open. If it stops responding, raise <see cref="MathcadNotResponding"/>.
 /// </summary>
 internal sealed class SnapshotService : IDisposable
 {
+    private static readonly TimeSpan ScanAfterActivity = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ErrorSnapshotSpacing = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HangThreshold = TimeSpan.FromSeconds(15);
+
     private readonly HistoryStore _store;
     private readonly WorksheetValidator _validator;
     private readonly AppSettings _settings;
     private readonly Dictionary<string, SheetState> _sheets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTime, long)> _autosaveSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly AutoResetEvent _wake = new(false);
     private readonly string _stagingDir;
     private Thread? _thread;
     private volatile bool _stopping;
     private volatile bool _snapshotRequested;
     private volatile IReadOnlyList<string> _openPaths = [];
+    private DateTimeOffset? _unresponsiveSince;
+    private bool _unresponsiveReported;
 
     public event Action<string>? StatusChanged;
     public event Action<TrackedFile, VersionEntry>? SnapshotStored;
     public event Action<CorruptSaveEvent>? CorruptSaveDetected;
     public event Action<UnsavedWorkEvent>? UnsavedWorkOnClose;
-    public event Action<RegionErrorsEvent>? RegionErrorsChanged;
+    public event Action<EquationErrorsEvent>? EquationErrorsFound;
+    public event Action<CrashEvent>? MathcadCrashed;
+    public event Action<IReadOnlyList<RecoverableSheet>>? MathcadNotResponding;
 
     public SnapshotService(HistoryStore store, WorksheetValidator validator, AppSettings settings)
     {
@@ -74,12 +99,16 @@ internal sealed class SnapshotService : IDisposable
         Log.Info("Poll loop started");
         while (!_stopping)
         {
-            try { Poll(bridge); }
+            try
+            {
+                Poll(bridge);
+            }
             catch (COMException ex)
             {
                 // Typically RPC_E_CALL_REJECTED (Mathcad busy / modal dialog) or a disconnected server. Try again next poll.
-                SetStatus(ex.HResult == unchecked((int)0x80010001) ? "Mathcad is busy; will retry" : $"Mathcad not responding ({ex.HResult:X8})");
                 Log.Warn($"Poll COM error {ex.HResult:X8}: {ex.Message}");
+                if (MathcadBridge.IsMathcadRunning) NoteUnresponsive(bridge);
+                else SetStatus($"Mathcad not responding ({ex.HResult:X8})");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -96,10 +125,21 @@ internal sealed class SnapshotService : IDisposable
         var manual = _snapshotRequested;
         _snapshotRequested = false;
 
+        HarvestAutosaves();
+
         if (!bridge.TryAttach())
         {
-            if (_sheets.Count > 0) HandleClosed(_sheets.Keys.ToList(), "Mathcad closed");
+            if (MathcadBridge.IsMathcadRunning)
+            {
+                // Starting up, showing a modal dialog, or hung. Keep tracking the open sheets either way.
+                if (_sheets.Count > 0) NoteUnresponsive(bridge);
+                else SetStatus("Waiting for Mathcad 15…");
+                return;
+            }
+            var exitCode = bridge.TakeExitCode();
+            if (_sheets.Count > 0) HandleMathcadExit(exitCode);
             _openPaths = [];
+            ClearUnresponsive();
             SetStatus("Waiting for Mathcad 15…");
             return;
         }
@@ -111,52 +151,128 @@ internal sealed class SnapshotService : IDisposable
 
         foreach (var ws in open)
         {
-            if (!_sheets.TryGetValue(ws.Key, out var st))
-            {
-                newKeys.Add(ws.Key);
-                st = new SheetState(_store.Track(ws.Key));
-                _sheets[ws.Key] = st;
-                if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.Baseline);
-                Log.Info($"Tracking {ws.Key}");
-            }
-            st.LastSeenName = ws.Name;
-
-            // 1. Did the user save since last poll?
-            if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.UserSave);
-
-            // 2. Unsaved edits after our snapshot mean Mathcad's own close prompt is active again.
-            if (ws.NeedsSave) st.PendingSnapshot = null;
-
-            // 3. Auto/manual snapshot.
-            var due = ws.NeedsSave && !_settings.AutoSnapshotPaused &&
-                      (st.LastSnapshotAt is null || now - st.LastSnapshotAt >= TimeSpan.FromSeconds(_settings.AutoSnapshotSeconds));
-            if (manual || due) TakeSnapshot(bridge, ws, st, manual ? VersionKind.ManualSnapshot : VersionKind.AutoSnapshot);
-
-            Marshal.ReleaseComObject(ws.Handle);
+            try { PollSheet(bridge, ws, manual, now, newKeys); }
+            finally { Marshal.ReleaseComObject(ws.Handle); }
         }
 
         var gone = _sheets.Keys.Where(k => !open.Any(w => string.Equals(w.Key, k, StringComparison.OrdinalIgnoreCase))).ToList();
         if (gone.Count > 0) HandleClosed(gone, "closed", renamedTo: newKeys);
 
+        ClearUnresponsive();
         var dirty = open.Count(w => w.NeedsSave);
+        var withErrors = _sheets.Values.Count(s => s.CurrentErrors.Any(IsRealError));
         SetStatus(_settings.AutoSnapshotPaused
             ? $"Paused · {open.Count} open"
-            : $"Watching {open.Count} worksheet{(open.Count == 1 ? "" : "s")}" + (dirty > 0 ? $" · {dirty} unsaved" : ""));
+            : $"Watching {open.Count} worksheet{(open.Count == 1 ? "" : "s")}" +
+              (dirty > 0 ? $" · {dirty} unsaved" : "") +
+              (withErrors > 0 ? $" · {withErrors} with equation errors" : ""));
     }
 
-    private void TakeSnapshot(MathcadBridge bridge, OpenWorksheet ws, SheetState st, VersionKind kind)
+    private void PollSheet(MathcadBridge bridge, OpenWorksheet ws, bool manual, DateTimeOffset now, List<string> newKeys)
     {
-        List<string> regionErrors;
-        try { regionErrors = bridge.FindRegionErrors(ws, TimeSpan.FromSeconds(3)); }
-        catch (COMException ex) { regionErrors = []; Log.Warn($"Region scan failed for {ws.Key}: {ex.Message}"); }
-
-        var errorsKey = string.Join("\n", regionErrors);
-        if (errorsKey != st.LastRegionErrors)
+        if (!_sheets.TryGetValue(ws.Key, out var st))
         {
-            st.LastRegionErrors = errorsKey;
-            if (regionErrors.Count > 0) RegionErrorsChanged?.Invoke(new RegionErrorsEvent(st.File, regionErrors));
+            newKeys.Add(ws.Key);
+            st = new SheetState(_store.Track(ws.Key)) { ScanUntil = now + ScanAfterActivity };
+            _sheets[ws.Key] = st;
+            if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.Baseline);
+            Log.Info($"Tracking {ws.Key}");
+        }
+        st.LastSeenName = ws.Name;
+
+        // a. Did the user save since last poll?
+        if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.UserSave);
+
+        // Unsaved edits after our snapshot mean Mathcad's own close prompt is active again.
+        if (ws.NeedsSave)
+        {
+            st.PendingSnapshot = null;
+            st.ScanUntil = now + ScanAfterActivity;
+        }
+        st.LastNeedsSave = ws.NeedsSave;
+
+        // b. Equation errors. Mathcad flags a region only after evaluating it, so keep scanning for a while after
+        // every edit or snapshot rather than only at snapshot time.
+        List<string>? errors = null;
+        List<string> newErrors = [];
+        if (now < st.ScanUntil) (errors, newErrors) = ScanErrors(bridge, ws, st, TimeSpan.FromSeconds(2));
+
+        // c. Snapshot: on request, on schedule, or right away when new errors appear.
+        var paused = _settings.AutoSnapshotPaused;
+        var due = ws.NeedsSave && !paused &&
+                  (st.LastSnapshotAt is null || now - st.LastSnapshotAt >= TimeSpan.FromSeconds(_settings.AutoSnapshotSeconds));
+        var forErrors = newErrors.Count > 0 && !paused &&
+                        (st.LastErrorSnapshotAt is null || now - st.LastErrorSnapshotAt >= ErrorSnapshotSpacing);
+        VersionEntry? taken = null;
+        if (manual || due || forErrors)
+        {
+            var reason = manual ? "Snapshot requested from the tray menu. " : !due ? "Taken because an equation error appeared. " : null;
+            taken = TakeSnapshot(bridge, ws, st, manual ? VersionKind.ManualSnapshot : VersionKind.AutoSnapshot, errors, reason);
+            if (forErrors) st.LastErrorSnapshotAt = now;
         }
 
+        if (newErrors.Count > 0 && errors is not null)
+            EquationErrorsFound?.Invoke(new EquationErrorsEvent(st.File, errors, newErrors, taken));
+    }
+
+    private (List<string> Errors, List<string> New) ScanErrors(MathcadBridge bridge, OpenWorksheet ws, SheetState st, TimeSpan budget)
+    {
+        List<string> errors;
+        try { errors = bridge.FindRegionErrors(ws, budget); }
+        catch (COMException ex)
+        {
+            Log.Warn($"Region scan failed for {ws.Key}: {ex.Message}");
+            return (st.CurrentErrors, []);
+        }
+        // Compare by message, not position, so inserting lines above an erroring equation does not count as new.
+        var before = st.CurrentErrors.Where(IsRealError).Select(ErrorMessage).ToList();
+        var fresh = new List<string>();
+        foreach (var e in errors.Where(IsRealError))
+        {
+            var msg = ErrorMessage(e);
+            if (!before.Remove(msg)) fresh.Add(e);
+        }
+        st.CurrentErrors = errors;
+        if (fresh.Count > 0) Log.Info($"New equation errors in {ws.Key}: {string.Join("; ", fresh)}");
+        return (errors, fresh);
+    }
+
+    private static bool IsRealError(string e) => !e.StartsWith('(');
+    private static string ErrorMessage(string e) => e.IndexOf("): ", StringComparison.Ordinal) is var i and >= 0 ? e[(i + 3)..] : e;
+
+    /// <returns>The version now holding the sheet's state (the new entry, or the existing identical one), or null on failure.</returns>
+    private VersionEntry? TakeSnapshot(MathcadBridge bridge, OpenWorksheet ws, SheetState st, VersionKind kind,
+        List<string>? errors, string? reason)
+    {
+        errors ??= ScanErrors(bridge, ws, st, TimeSpan.FromSeconds(3)).Errors;
+        var hasErrors = errors.Any(IsRealError);
+        var saveFree = _settings.SnapshotMethod == SnapshotMethod.SaveFree ||
+                       (_settings.SnapshotMethod == SnapshotMethod.Auto && hasErrors);
+        if (!saveFree)
+        {
+            try { return SaveCopySnapshot(bridge, ws, st, kind, errors, reason); }
+            catch (COMException ex)
+            {
+                Log.Warn($"Saving a copy of {ws.Key} failed ({ex.HResult:X8}: {ex.Message}); taking a save-free snapshot instead");
+                reason += $"Saving a copy failed ({ex.Message.Trim()}). ";
+            }
+        }
+        else if (hasErrors && _settings.SnapshotMethod == SnapshotMethod.Auto)
+        {
+            reason += "Save-free because the sheet has equation errors. ";
+        }
+
+        try { return SaveFreeSnapshot(bridge, ws, st, kind, errors, reason); }
+        catch (Exception ex) when (ex is COMException or TimeoutException or InvalidDataException or System.Xml.XmlException)
+        {
+            Log.Warn($"Save-free snapshot of {ws.Key} failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private VersionEntry? SaveCopySnapshot(MathcadBridge bridge, OpenWorksheet ws, SheetState st, VersionKind kind,
+        List<string> errors, string? reason)
+    {
         var ext = ws.IsUntitled ? ".xmcd" : Path.GetExtension(ws.FullName).ToLowerInvariant();
         if (ext is not (".xmcd" or ".xmcdz")) ext = ".xmcd"; // legacy .mcd sheets are snapshotted in XML form
         var staging = Path.Combine(_stagingDir, $"{Guid.NewGuid():N}{ext}");
@@ -166,24 +282,95 @@ internal sealed class SnapshotService : IDisposable
             bridge.SaveCopy(ws, staging);
             var bytes = WorksheetValidator.ReadShared(staging);
             var validation = _validator.ValidateBytes(bytes, ext);
-            var entry = _store.Add(st.File, bytes, kind, validation, regionErrors,
-                note: ext != Path.GetExtension(st.File.SourcePath).ToLowerInvariant() && !ws.IsUntitled ? "Snapshot saved as .xmcd" : null,
-                force: kind == VersionKind.ManualSnapshot);
-            st.LastSnapshotAt = DateTimeOffset.Now;
+            var asXml = !ws.IsUntitled && ext != Path.GetExtension(ws.FullName).ToLowerInvariant();
+            var entry = _store.Add(st.File, bytes, kind, validation, errors,
+                note: Note(reason, asXml ? "Snapshot saved as .xmcd." : null),
+                force: kind == VersionKind.ManualSnapshot, extension: ext);
+            Stored(st, kind, ws.Key, entry, validation, errors);
+            var holding = entry ?? _store.Latest(st.File);
             // Mathcad cleared its dirty flag during SaveAs; remember that our copy is the only one with these edits.
-            if (wasDirty) st.PendingSnapshot = entry ?? _store.Latest(st.File);
-            if (entry is not null)
-            {
-                Log.Info($"{kind} {ws.Key} -> {entry.Id} ({entry.Status}, {regionErrors.Count} region errors)");
-                SnapshotStored?.Invoke(st.File, entry);
-                if (!entry.IsGood) Log.Warn($"Snapshot of {ws.Key} did not validate: {validation.Summary}");
-            }
+            if (wasDirty) st.PendingSnapshot = holding;
+            return holding;
         }
         finally
         {
             try { File.Delete(staging); } catch (IOException) { }
         }
     }
+
+    /// <summary>
+    /// Snapshot without asking Mathcad to save: reads every equation live and merges them into the newest good stored
+    /// version. Leaves Mathcad's unsaved-changes flag alone, so its own close prompt keeps protecting the work.
+    /// </summary>
+    private VersionEntry? SaveFreeSnapshot(MathcadBridge bridge, OpenWorksheet ws, SheetState st, VersionKind kind,
+        List<string> errors, string? reason)
+    {
+        var live = bridge.ReadMathRegions(ws, TimeSpan.FromSeconds(15));
+        var (baseXml, baseDesc) = PickBase(st.File);
+        if (baseXml is null)
+        {
+            Log.Warn($"Save-free snapshot of {ws.Key} skipped: no stored version or blank template to build on");
+            return null;
+        }
+        var result = LiveExtract.Build(baseXml, live);
+        var bytes = new UTF8Encoding(false).GetBytes(result.Text);
+        var validation = _validator.ValidateBytes(bytes, ".xmcd");
+        var detail = $"Save-free snapshot: {result.Equations} equation(s) read from the open sheet; text, plots and images from {baseDesc}." +
+                     (result.Skipped.Count > 0 ? $" {result.Skipped.Count} equation(s) could not be read." : "");
+        var entry = _store.Add(st.File, bytes, VersionKind.LiveExtract, validation, errors,
+            note: Note(reason, detail), force: kind == VersionKind.ManualSnapshot, extension: ".xmcd");
+        foreach (var s in result.Skipped) Log.Warn($"Save-free snapshot of {ws.Key}: skipped {s}");
+        Stored(st, VersionKind.LiveExtract, ws.Key, entry, validation, errors);
+        return entry ?? _store.Latest(st.File);
+    }
+
+    private void Stored(SheetState st, VersionKind kind, string key, VersionEntry? entry, ValidationResult validation, List<string> errors)
+    {
+        st.LastSnapshotAt = DateTimeOffset.Now;
+        st.ScanUntil = st.LastSnapshotAt.Value + ScanAfterActivity; // catch errors Mathcad flags after evaluating
+        if (entry is null) return;
+        Log.Info($"{kind} {key} -> {entry.Id} ({entry.Status}, {errors.Count(IsRealError)} equation errors)");
+        SnapshotStored?.Invoke(st.File, entry);
+        if (!entry.IsGood) Log.Warn($"Snapshot of {key} did not validate: {validation.Summary}");
+    }
+
+    private static string? Note(string? reason, string? detail)
+    {
+        var s = ((reason ?? "") + (detail ?? "")).Trim();
+        return s.Length == 0 ? null : s;
+    }
+
+    /// <summary>
+    /// The newest good stored version that is a real file from Mathcad (not another save-free snapshot, whose non-math
+    /// content is its own base's anyway; building on those would make each snapshot differ slightly from the last and
+    /// defeat duplicate detection), else Mathcad's blank template.
+    /// </summary>
+    private (string? Xml, string Description) PickBase(TrackedFile file)
+    {
+        foreach (var v in _store.ListVersions(file).Where(v => v.IsGood && v.Kind != VersionKind.LiveExtract))
+        {
+            string? xml;
+            try { xml = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, v), Path.GetExtension(v.FileName)); }
+            catch (IOException) { continue; }
+            if (xml is not null && xml.Contains("schemas.mathsoft.com/worksheet30", StringComparison.Ordinal))
+                return (xml, $"the {DescribeKind(v.Kind)} from {v.Time.LocalDateTime:g}");
+        }
+        if (File.Exists(_settings.BlankTemplatePath))
+        {
+            try { return (WorksheetValidator.ReadWorksheetXml(File.ReadAllBytes(_settings.BlankTemplatePath), ".xmct"), "a blank worksheet (this sheet was never saved)"); }
+            catch (IOException) { }
+        }
+        return (null, "");
+    }
+
+    private static string DescribeKind(VersionKind k) => k switch
+    {
+        VersionKind.UserSave => "save",
+        VersionKind.Baseline => "file as opened",
+        VersionKind.PreRestore => "pre-restore copy",
+        VersionKind.MathcadAutosave => "Mathcad autosave",
+        _ => "snapshot",
+    };
 
     /// <summary>Stores the on-disk file if it changed since we last looked. Waits for the write to settle first.</summary>
     private void CaptureDisk(SheetState st, string path, VersionKind kind)
@@ -220,6 +407,104 @@ internal sealed class SnapshotService : IDisposable
             var lastGood = earlier.FirstOrDefault(v => v.Status is ValidationStatus.Valid or ValidationStatus.NoDigest);
             CorruptSaveDetected?.Invoke(new CorruptSaveEvent(st.File, entry, lastGood));
         }
+    }
+
+    /// <summary>
+    /// Copies new or changed files from Mathcad's autosave folder into history, each tracked under its own path.
+    /// Mathcad deletes these when a sheet closes normally, so after a crash they may be the freshest copy around.
+    /// </summary>
+    private void HarvestAutosaves()
+    {
+        var dir = _settings.MathcadAutosaveDir;
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        IEnumerable<string> files;
+        try { files = Directory.EnumerateFiles(dir).ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        foreach (var path in files)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                var stamp = (fi.LastWriteTimeUtc, fi.Length);
+                if (_autosaveSeen.TryGetValue(path, out var seen) && seen == stamp) continue;
+                if (DateTime.UtcNow - fi.LastWriteTimeUtc < TimeSpan.FromSeconds(2)) continue; // still being written
+                var bytes = WorksheetValidator.ReadShared(path);
+                _autosaveSeen[path] = stamp;
+                if (bytes.Length == 0) continue;
+                var tracked = _store.Track(path);
+                var validation = _validator.ValidateBytes(bytes, Path.GetExtension(path));
+                var entry = _store.Add(tracked, bytes, VersionKind.MathcadAutosave, validation,
+                    note: "Copied from Mathcad's autosave folder.", extension: Path.GetExtension(path));
+                if (entry is null) continue;
+                Log.Info($"MathcadAutosave {path} -> {entry.Id} ({entry.Status})");
+                SnapshotStored?.Invoke(tracked, entry);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"Could not copy Mathcad autosave file {path}: {ex.Message}");
+            }
+        }
+    }
+
+    private void HandleMathcadExit(int? exitCode)
+    {
+        if (exitCode is null or 0)
+        {
+            HandleClosed(_sheets.Keys.ToList(), "Mathcad closed");
+            return;
+        }
+
+        Log.Warn($"ALERT Mathcad exited with code 0x{exitCode.Value:X8}; treating it as a crash");
+        var sheets = new List<RecoverableSheet>();
+        foreach (var (key, st) in _sheets.ToList())
+        {
+            if (!RestoreService.IsUntitled(key)) CaptureDisk(st, key, VersionKind.UserSave); // a save right before the crash
+            sheets.Add(new RecoverableSheet(st.File, _store.LatestGood(st.File), st.LastNeedsSave || st.PendingSnapshot is not null));
+        }
+        _sheets.Clear();
+        HarvestAutosaves();
+        MathcadCrashed?.Invoke(new CrashEvent(exitCode, sheets));
+    }
+
+    /// <summary>
+    /// Mathcad exists but rejected or ignored our calls. A modal dialog makes it reject calls while its window still
+    /// responds; a hang (or a crash waiting on Windows Error Reporting) makes the window stop responding as well.
+    /// </summary>
+    private void NoteUnresponsive(MathcadBridge bridge)
+    {
+        var responding = true;
+        try
+        {
+            if (bridge.AttachedProcess is { } p && !p.HasExited)
+            {
+                p.Refresh();
+                responding = p.Responding;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+
+        if (responding)
+        {
+            _unresponsiveSince = null;
+            SetStatus("Mathcad is busy (a dialog may be open); will retry");
+            return;
+        }
+        var now = DateTimeOffset.Now;
+        _unresponsiveSince ??= now;
+        SetStatus($"Mathcad is not responding (for {(int)(now - _unresponsiveSince.Value).TotalSeconds}s)");
+        if (_unresponsiveReported || now - _unresponsiveSince.Value < HangThreshold) return;
+        _unresponsiveReported = true;
+        Log.Warn("ALERT Mathcad is not responding");
+        MathcadNotResponding?.Invoke(_sheets.Values
+            .Select(s => new RecoverableSheet(s.File, _store.LatestGood(s.File), s.LastNeedsSave || s.PendingSnapshot is not null))
+            .ToList());
+    }
+
+    private void ClearUnresponsive()
+    {
+        if (_unresponsiveReported) Log.Info("Mathcad is responding again");
+        _unresponsiveSince = null;
+        _unresponsiveReported = false;
     }
 
     /// <param name="renamedTo">Sheets that appeared in the same poll. An untitled sheet that vanishes while one appears
@@ -277,6 +562,10 @@ internal sealed class SnapshotService : IDisposable
         public (DateTime, long)? DiskStamp { get; set; }
         public DateTimeOffset? LastSnapshotAt { get; set; }
         public VersionEntry? PendingSnapshot { get; set; }
-        public string LastRegionErrors { get; set; } = "";
+        public bool LastNeedsSave { get; set; }
+        /// <summary>Scan for equation errors each poll until this time (extended by edits and snapshots).</summary>
+        public DateTimeOffset ScanUntil { get; set; }
+        public List<string> CurrentErrors { get; set; } = [];
+        public DateTimeOffset? LastErrorSnapshotAt { get; set; }
     }
 }

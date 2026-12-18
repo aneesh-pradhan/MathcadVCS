@@ -22,9 +22,20 @@ access: the automation server and the file format were enough.
     gives `HasError = true`. `ErrorMsg` is not the on-screen text but tab-separated tokens,
     `bad_variable\tdoc_mc_nope\tdoc_mc_nope\t\tvalue_zone\t`: an error code, then its arguments prefixed
     `doc_mc_`, then a `*_zone` marker. `RegionErrorText` turns this into "undefined variable: nope".
-  - The flag is set only after Mathcad evaluates the region. A snapshot taken right after the user leaves an
-    equation can therefore miss its error; the next snapshot reports it.
+  - The flag is set only after Mathcad evaluates the region, so MathcadVCS keeps scanning for 30 s after each edit
+    or snapshot instead of only at snapshot time.
+  - Saved files record errors too: `<math error="This variable is undefined." …>`.
   - `IMathcadRegion3.ToString()` returns E_NOTIMPL.
+- Region positions: automation `X`/`Y` are the region's top-left in pixels at 96 DPI; the file's `left`/`top` are in
+  points, so points = pixels × 0.75 (checked: (128, 1044) px ↔ left 96, top 783).
+- Building a worksheet without saving (save-free snapshots, `LiveExtract.cs`): `IMathInterface.XML` is exactly the
+  content of a region's `<math>` element, so equations read live can replace the math regions of a stored file. Mathcad
+  opened such files with every equation in place, provided two details are right:
+  - Vertical placement follows `align-y` (the baseline), not `top`. A region without `align-y` opened at y = −12.
+    Mathcad writes `align-y = top + 9` for a one-line equation. Horizontal placement follows `left` when `align-x` is
+    absent.
+  - `<rendering>` (a cached picture of the equation in `<binaryContent>`) is optional; Mathcad redraws math itself.
+    Pictures of replaced equations are dropped as stale.
 - Enum values (`automation.tlb`):
   - `MCFileFormat`: `mcXMCD = 20`, `mcXMCDZ = 21`
   - `MCSaveOption`: `mcSaveChanges = 0`, `mcPromptToSaveChanges = 1`, `mcDiscardChanges = 2`

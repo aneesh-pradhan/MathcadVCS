@@ -153,6 +153,19 @@ public sealed class WorksheetValidator
         return ms.ToArray();
     }
 
+    /// <summary>The worksheet XML text of a stored file (.xmcd, .xmct or .xmcdz), or null if it has none.</summary>
+    public static string? ReadWorksheetXml(byte[] bytes, string extension)
+    {
+        try
+        {
+            extension = extension.ToLowerInvariant();
+            if (extension == ".xmcdz") bytes = ExtractXmcdz(bytes);
+            else if (extension is not (".xmcd" or ".xmct")) return null;
+            return DecodeText(bytes);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException) { return null; }
+    }
+
     private static string DecodeText(byte[] bytes)
     {
         // Mathcad writes UTF-8 without BOM; tolerate a BOM but keep it out of the hashed text.

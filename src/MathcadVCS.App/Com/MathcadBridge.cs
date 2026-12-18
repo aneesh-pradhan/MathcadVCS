@@ -21,9 +21,30 @@ internal sealed record OpenWorksheet(string Name, string FullName, bool NeedsSav
 internal sealed class MathcadBridge : IDisposable
 {
     private dynamic? _app;
+    private Process? _process;
 
     public bool IsAttached => _app is not null;
     public string? Version { get; private set; }
+
+    /// <summary>True while a Mathcad process exists, even if it is not answering automation calls.</summary>
+    public static bool IsMathcadRunning => Process.GetProcessesByName("mathcad").Length > 0;
+
+    /// <summary>
+    /// The Mathcad process we last attached to, with its handle held open so its exit code can still be read after it
+    /// ends (used to tell a crash from a normal exit).
+    /// </summary>
+    public Process? AttachedProcess => _process;
+
+    /// <summary>Exit code of the last attached Mathcad once it has ended, or null if unknown or still running.</summary>
+    public int? TakeExitCode()
+    {
+        var p = _process;
+        _process = null;
+        if (p is null) return null;
+        try { return p.WaitForExit(2000) ? p.ExitCode : null; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
+        finally { p.Dispose(); }
+    }
 
     /// <summary>Attaches to the running Mathcad, if any. Never launches Mathcad.</summary>
     public bool TryAttach()
@@ -34,12 +55,21 @@ internal sealed class MathcadBridge : IDisposable
             catch (Exception ex) when (ex is COMException or InvalidComObjectException) { Release(); }
         }
         // GetActiveObject would also succeed while Mathcad is starting/closing; require the process to exist.
-        if (Process.GetProcessesByName("mathcad").Length == 0) return false;
+        var procs = Process.GetProcessesByName("mathcad");
+        if (procs.Length == 0) return false;
         var obj = ComNative.TryGetActiveObject("Mathcad.Application");
         if (obj is null) return false;
         _app = obj;
         try { Version = (string)_app.Version; }
         catch (COMException) { Release(); return false; }
+        if (_process is null || _process.HasExited || procs.All(p => p.Id != _process.Id))
+        {
+            _process?.Dispose();
+            _process = procs[0];
+            try { _ = _process.SafeHandle; } // open the handle now; it is needed for the exit code later
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        foreach (var p in procs) if (!ReferenceEquals(p, _process)) p.Dispose();
         return true;
     }
 
@@ -107,6 +137,39 @@ internal sealed class MathcadBridge : IDisposable
         return errors;
     }
 
+    /// <summary>
+    /// Reads every math region's position and expression XML from the open worksheet, without saving it.
+    /// Throws <see cref="TimeoutException"/> if the sheet is too large to read within <paramref name="budget"/>, since a
+    /// partial read would silently drop equations.
+    /// </summary>
+    public List<LiveMathRegion> ReadMathRegions(OpenWorksheet ws, TimeSpan budget)
+    {
+        var result = new List<LiveMathRegion>();
+        var sw = Stopwatch.StartNew();
+        dynamic handle = ws.Handle;
+        dynamic regions = handle.Regions;
+        int count = regions.Count;
+        for (var i = 0; i < count; i++)
+        {
+            if (sw.Elapsed > budget) throw new TimeoutException($"Reading {count} regions took longer than {budget.TotalSeconds:0}s.");
+            object item = regions.Item(i);
+            try
+            {
+                if (item is not IMathcadRegion2 region || region.Type != MCRegionType.Math) continue;
+                var math = region.MathInterface;
+                if (math is null) continue;
+                try
+                {
+                    var xml = math.XML;
+                    if (!string.IsNullOrWhiteSpace(xml)) result.Add(new LiveMathRegion(region.X, region.Y, xml));
+                }
+                finally { Marshal.ReleaseComObject(math); }
+            }
+            finally { if (Marshal.IsComObject(item)) Marshal.ReleaseComObject(item); }
+        }
+        return result;
+    }
+
     private void Release()
     {
         if (_app is not null && Marshal.IsComObject(_app))
@@ -117,5 +180,10 @@ internal sealed class MathcadBridge : IDisposable
         Version = null;
     }
 
-    public void Dispose() => Release();
+    public void Dispose()
+    {
+        Release();
+        _process?.Dispose();
+        _process = null;
+    }
 }

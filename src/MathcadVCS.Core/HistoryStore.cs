@@ -18,6 +18,14 @@ public enum VersionKind
     Baseline,
     /// <summary>Copy of the on-disk file taken right before a restore overwrote it.</summary>
     PreRestore,
+    /// <summary>
+    /// Save-free snapshot: equations read live from the open worksheet, merged into the newest good stored version
+    /// for text, plots and images. Taken without asking Mathcad to save, so it cannot trigger a crash-on-save and
+    /// leaves Mathcad's unsaved-changes prompt alone.
+    /// </summary>
+    LiveExtract,
+    /// <summary>Copy of a file Mathcad wrote to its own autosave folder.</summary>
+    MathcadAutosave,
 }
 
 public sealed class VersionEntry
@@ -146,20 +154,28 @@ public sealed partial class HistoryStore
     public string VersionPath(TrackedFile file, VersionEntry e) =>
         Path.Combine(file.Directory, "versions", e.Id + Path.GetExtension(e.FileName));
 
+    public byte[] ReadVersion(TrackedFile file, VersionEntry e) => File.ReadAllBytes(VersionPath(file, e));
+
     /// <summary>
-    /// Stores a version unless its content matches the newest stored version.
+    /// Stores a version unless its content matches the newest stored version. When <paramref name="regionErrors"/>
+    /// is given, a version with the same content but a different set of errors is still stored, because Mathcad
+    /// flags errors only after it evaluates a region, which can be after the previous snapshot.
     /// Returns the stored entry, or null if it was a duplicate.
     /// </summary>
+    /// <param name="extension">File extension of <paramref name="bytes"/>; defaults to the source file's.</param>
     public VersionEntry? Add(TrackedFile file, byte[] bytes, VersionKind kind, ValidationResult validation,
-        IEnumerable<string>? regionErrors = null, string? note = null, DateTimeOffset? time = null, bool force = false)
+        IEnumerable<string>? regionErrors = null, string? note = null, DateTimeOffset? time = null, bool force = false,
+        string? extension = null)
     {
         var contentHash = ContentHash(bytes);
+        var errors = regionErrors?.ToList();
         lock (_gate)
         {
-            if (!force && Latest(file) is { } last && last.ContentHash == contentHash) return null;
+            if (!force && Latest(file) is { } last && last.ContentHash == contentHash &&
+                (errors is null || errors.SequenceEqual(last.RegionErrors))) return null;
 
             var now = time ?? DateTimeOffset.Now;
-            var ext = Path.GetExtension(file.SourcePath);
+            var ext = extension ?? Path.GetExtension(file.SourcePath);
             if (string.IsNullOrEmpty(ext) || ext.Contains(':')) ext = ".xmcd";
             var entry = new VersionEntry
             {
@@ -171,7 +187,7 @@ public sealed partial class HistoryStore
                 ContentHash = contentHash,
                 Status = validation.Status,
                 Messages = validation.Messages.ToList(),
-                RegionErrors = regionErrors?.ToList() ?? [],
+                RegionErrors = errors ?? [],
                 Note = note,
             };
             var path = VersionPath(file, entry);
@@ -185,8 +201,8 @@ public sealed partial class HistoryStore
     }
 
     /// <summary>
-    /// Drops the oldest automatic snapshots beyond the limit. User saves, baselines and pre-restore copies are kept,
-    /// as is the newest good version.
+    /// Drops the oldest automatic versions (snapshots, save-free snapshots, Mathcad autosave copies) beyond the limit.
+    /// User saves, manual snapshots, baselines and pre-restore copies are kept, as is the newest good version.
     /// </summary>
     private void Prune(TrackedFile file)
     {
@@ -195,7 +211,7 @@ public sealed partial class HistoryStore
         if (all.Count <= MaxVersionsPerFile) return;
         var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
         var removable = all
-            .Where(e => e.Kind == VersionKind.AutoSnapshot && e.Id != latestGood)
+            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && e.Id != latestGood)
             .OrderBy(e => e.Time)
             .Take(all.Count - MaxVersionsPerFile)
             .Select(e => e.Id)

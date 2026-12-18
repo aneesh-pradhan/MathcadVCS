@@ -17,7 +17,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly SnapshotService _service;
     private readonly NotifyIcon _tray;
     private readonly SynchronizationContext _ui;
-    private readonly ToolStripMenuItem _statusItem, _pauseItem, _startupItem;
+    private readonly ToolStripMenuItem _statusItem, _pauseItem, _startupItem, _warnItem;
+    private readonly Dictionary<string, DateTimeOffset> _lastErrorWarning = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon _iconOk, _iconPaused, _iconAlert;
     private HistoryForm? _history;
     private Action? _balloonClick;
@@ -38,6 +39,7 @@ internal sealed class TrayApp : ApplicationContext
         _statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
         _pauseItem = new ToolStripMenuItem("Pause auto-snapshots", null, (_, _) => TogglePause()) { Checked = _settings.AutoSnapshotPaused };
         _startupItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup()) { Checked = IsStartupEnabled() };
+        _warnItem = new ToolStripMenuItem("Warn about equation errors", null, (_, _) => ToggleWarnings()) { Checked = _settings.WarnOnEquationErrors };
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
@@ -46,6 +48,8 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add(new ToolStripMenuItem("Snapshot all open worksheets now", null, (_, _) => _service!.RequestSnapshotNow()));
         menu.Items.Add(_pauseItem);
         menu.Items.Add(BuildIntervalMenu());
+        menu.Items.Add(BuildMethodMenu());
+        menu.Items.Add(_warnItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Open history folder", null, (_, _) => OpenFolder(_store.Root)));
         menu.Items.Add(new ToolStripMenuItem("Open log", null, (_, _) => OpenFile(Log.PathName)));
@@ -68,7 +72,9 @@ internal sealed class TrayApp : ApplicationContext
         _service.SnapshotStored += (f, e) => Post(() => _history?.OnVersionStored(f, e));
         _service.CorruptSaveDetected += e => Post(() => OnCorruptSave(e));
         _service.UnsavedWorkOnClose += e => Post(() => OnUnsavedWork(e));
-        _service.RegionErrorsChanged += e => Post(() => OnRegionErrors(e));
+        _service.EquationErrorsFound += e => Post(() => OnEquationErrors(e));
+        _service.MathcadCrashed += e => Post(() => OnCrash(e));
+        _service.MathcadNotResponding += e => Post(() => OnNotResponding(e));
         _service.Start();
     }
 
@@ -85,6 +91,28 @@ internal sealed class TrayApp : ApplicationContext
                 _settings.AutoSnapshotSeconds = secs;
                 _settings.Save();
                 foreach (ToolStripMenuItem i in root.DropDownItems) i.Checked = (int)i.Tag! == secs;
+            };
+            root.DropDownItems.Add(item);
+        }
+        return root;
+    }
+
+    private ToolStripMenuItem BuildMethodMenu()
+    {
+        var root = new ToolStripMenuItem("Snapshot method");
+        foreach (var (label, method) in new[]
+                 {
+                     ("Automatic (save-free while a sheet has errors)", SnapshotMethod.Auto),
+                     ("Always save a full copy", SnapshotMethod.SaveCopy),
+                     ("Always save-free (equations only, never saves)", SnapshotMethod.SaveFree),
+                 })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = _settings.SnapshotMethod == method, Tag = method };
+            item.Click += (_, _) =>
+            {
+                _settings.SnapshotMethod = method;
+                _settings.Save();
+                foreach (ToolStripMenuItem i in root.DropDownItems) i.Checked = (SnapshotMethod)i.Tag! == method;
             };
             root.DropDownItems.Add(item);
         }
@@ -145,10 +173,91 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
-    private void OnRegionErrors(RegionErrorsEvent e)
+    private void OnEquationErrors(EquationErrorsEvent e)
     {
-        var list = string.Join("\n", e.Errors.Take(3)) + (e.Errors.Count > 3 ? $"\n…and {e.Errors.Count - 3} more" : "");
-        Balloon($"{e.File.DisplayName}: {e.Errors.Count} region error(s)", list, ToolTipIcon.Warning, () => ShowHistory(e.File));
+        if (!_settings.WarnOnEquationErrors) return;
+        // One warning per sheet per minute; the errors are also listed on each snapshot in the history window.
+        var now = DateTimeOffset.Now;
+        if (_lastErrorWarning.TryGetValue(e.File.Key, out var last) && now - last < TimeSpan.FromMinutes(1)) return;
+        _lastErrorWarning[e.File.Key] = now;
+
+        static string Msg(string s) => s.IndexOf("): ", StringComparison.Ordinal) is var i and >= 0 ? s[(i + 3)..] : s;
+        var shown = string.Join("\n", e.NewErrors.Take(2).Select(Msg)) + (e.NewErrors.Count > 2 ? $"\n…and {e.NewErrors.Count - 2} more" : "");
+        var backup = e.Backup is { } b
+            ? $"Your work is backed up (snapshot {b.Time.LocalDateTime:T})."
+            : _settings.AutoSnapshotPaused ? "Snapshots are paused, so this is not backed up." : "The backup snapshot failed; see the log.";
+        Balloon($"{e.File.DisplayName}: equation error", $"{shown}\nSaving a sheet Mathcad can't evaluate may crash it. {backup}",
+            ToolTipIcon.Warning, () => ShowHistory(e.File));
+    }
+
+    private void OnCrash(CrashEvent e)
+    {
+        _tray.Icon = _iconAlert;
+        var code = e.ExitCode is { } c ? $"0x{c:X8}" : "unknown";
+        var withWork = e.Sheets.Where(s => s.HadUnsavedChanges && s.Latest is not null).ToList();
+        Log.Warn($"Crash dialog: exit {code}; {withWork.Count} sheet(s) had unsaved changes");
+        if (withWork.Count == 0)
+        {
+            Balloon("Mathcad closed unexpectedly", e.Sheets.Count == 0 ? "No worksheets were open." :
+                "None of the open worksheets had unsaved changes. Their history is intact.", ToolTipIcon.Warning, () => ShowHistory());
+            return;
+        }
+        var lines = string.Join("\n", withWork.Select(s => $"  • {s.File.DisplayName}: {DescribeVersion(s.Latest!)}"));
+        var text = $"Mathcad closed unexpectedly (exit code {code}). These worksheets had unsaved changes:\n\n{lines}\n\n" +
+                   "Open these recovered versions in Mathcad now? They open as copies; your files are not changed. " +
+                   "Use File > Save As in Mathcad to keep one, or restore it from Version history.";
+        var answer = MessageBox.Show(text, "MathcadVCS: Mathcad crashed", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
+        Log.Info($"Crash prompt answered: {answer}");
+        if (answer != DialogResult.Yes) { ShowHistory(withWork[0].File); return; }
+        foreach (var s in withWork)
+        {
+            try
+            {
+                var copy = _restore.MakeTempCopy(s.File, s.Latest!);
+                Process.Start(new ProcessStartInfo(copy) { UseShellExecute = true });
+                Log.Info($"Opened recovered copy {copy}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Could not open recovered copy of {s.File.DisplayName}", ex);
+                MessageBox.Show($"Could not open the recovered copy of {s.File.DisplayName}: {ex.Message}", "MathcadVCS",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    private void OnNotResponding(IReadOnlyList<RecoverableSheet> sheets)
+    {
+        _tray.Icon = _iconAlert;
+        var withWork = sheets.Where(s => s.HadUnsavedChanges && s.Latest is not null).ToList();
+        var detail = withWork.Count == 0
+            ? "No open sheet has unsaved changes."
+            : string.Join("\n", withWork.Take(3).Select(s => $"{s.File.DisplayName}: {DescribeVersion(s.Latest!)}"));
+        Balloon("Mathcad is not responding", $"If it crashes, MathcadVCS will offer these versions:\n{detail}", ToolTipIcon.Warning,
+            () => ShowHistory(withWork.FirstOrDefault()?.File));
+    }
+
+    private static string DescribeVersion(VersionEntry v)
+    {
+        var kind = v.Kind switch
+        {
+            VersionKind.LiveExtract => "save-free snapshot",
+            VersionKind.UserSave => "your last save",
+            VersionKind.Baseline => "the file as opened",
+            VersionKind.MathcadAutosave => "Mathcad autosave",
+            _ => "snapshot",
+        };
+        var age = DateTimeOffset.Now - v.Time;
+        var ago = age.TotalMinutes < 1 ? "under a minute ago" : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min ago" : $"at {v.Time.LocalDateTime:g}";
+        return $"{kind}, {ago}";
+    }
+
+    private void ToggleWarnings()
+    {
+        _settings.WarnOnEquationErrors = !_settings.WarnOnEquationErrors;
+        _settings.Save();
+        _warnItem.Checked = _settings.WarnOnEquationErrors;
     }
 
     private void Balloon(string title, string text, ToolTipIcon icon, Action? onClick = null)

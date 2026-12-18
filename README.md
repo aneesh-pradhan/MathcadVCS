@@ -10,14 +10,24 @@ your work.
 ## What it does
 
 - **Auto-snapshots.** Every 2 minutes (configurable), each open worksheet with unsaved changes is copied into the history.
-  The copy is made by Mathcad itself (`Worksheet.SaveAs` to a private folder), so it is exactly what is on screen.
-  Your own file is never touched.
+  Normally the copy is made by Mathcad itself (`Worksheet.SaveAs` to a private folder), so it is exactly what is on
+  screen. Your own file is never touched.
+- **Save-free snapshots.** While a sheet has equation errors (the kind of sheet that can crash Mathcad when saved),
+  snapshots are taken *without asking Mathcad to save*: every equation is read live and merged into the newest stored
+  file, which supplies text, plots and images. They also leave Mathcad's own "unsaved changes" prompt alone. The tray's
+  *Snapshot method* menu can make every snapshot save-free, or always use full saved copies.
 - **Captures your saves.** Each time a worksheet's file changes on disk, the new file is stored as a version.
 - **Detects corrupted saves.** Every stored version is checked: XML well-formedness, Mathcad's XML schema, and the MD5
   digest Mathcad embeds in each file. If a save comes out truncated or invalid, a tray alert tells you and points to
   the last good version.
-- **Warns about errored regions.** Regions Mathcad marks as errored at snapshot time are recorded and shown in a tray
-  notification.
+- **Warns about equation errors as they appear.** While you edit, open sheets are scanned for equations Mathcad flags
+  as errors (for example "undefined variable: x"). A new error triggers an immediate save-free snapshot and a tray
+  warning that saving may crash Mathcad but your work is backed up. Errors are also listed on each version.
+- **Crash recovery.** If Mathcad exits with a crash code, MathcadVCS lists every sheet that had unsaved changes with its
+  newest version and offers to open those versions in Mathcad as copies. If Mathcad stops responding for 15 seconds,
+  a warning says which versions are safe.
+- **Keeps Mathcad's autosave files.** Anything Mathcad writes to its autosave folder
+  (`%APPDATA%\Mathsoft\Mathcad\14\Autosave`) is copied into the history, since Mathcad deletes those files itself.
 - **Recovers work after a close.** Because Mathcad clears its own "unsaved changes" flag when a copy is saved (see
   below), MathcadVCS watches for a sheet being closed while its newest edits exist only in a snapshot, and offers to
   write them back.
@@ -71,18 +81,24 @@ starts it. Rerun it after pulling changes to update the installed copy; version 
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
 `settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (500; only automatic
-snapshots are pruned), `AutoSnapshotPaused`, `MathcadDir`, `HistoryDir`.
+snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod` (`Auto`, `SaveCopy` or `SaveFree`),
+`WarnOnEquationErrors` (true), `MathcadAutosaveDir`, `MathcadDir`, `HistoryDir`.
 
 ## Known limitations
 
-- **Mathcad's "unsaved changes" prompt.** Saving a snapshot clears Mathcad's dirty flag, and its automation API has no
-  way to set it back. Your next edit re-arms the prompt. If you close a sheet *without editing after a snapshot*,
+- **Mathcad's "unsaved changes" prompt.** Saving a full copy clears Mathcad's dirty flag, and its automation API has no
+  way to set it back (save-free snapshots don't have this problem). Your next edit re-arms the prompt. If you close a sheet *without editing after a snapshot*,
   MathcadVCS catches it and offers to restore, since the snapshot already holds exactly what was on screen. Detection
   runs once per poll (5 s by default), so an edit-and-close inside one poll interval can be missed; the snapshot is
   still in the history either way.
-- **Snapshotting a sheet that crashes Mathcad on save.** A snapshot is a save, so it could trigger the same crash.
-  It writes to a private folder, so your file is safe, but unsaved in-memory work could be lost just as with Ctrl+S.
-  Pause auto-snapshots from the tray menu while working on a sheet you know is unstable.
+- **Snapshotting a sheet that crashes Mathcad on save.** A full-copy snapshot is a save, so it could trigger the same
+  crash. That is why sheets with equation errors get save-free snapshots instead. A sheet that crashes on save without
+  showing any error would still be saved normally; choose *Always save-free* in the tray menu for such a sheet.
+- **What a save-free snapshot covers.** Equations are current; text, plots, images and the positions of non-equation
+  regions come from the newest stored file (your last save or the last full snapshot). A new equation's width is
+  estimated until Mathcad lays it out. Math typed inside a text region is not read live.
+- **Crash detection** relies on Mathcad's exit code. A crash that Windows reports with exit code 0 would look like a
+  normal exit; Mathcad's own close prompt and the unsaved-work check still apply then.
 - **Digest checks.** A digest mismatch is shown as a warning, not as corruption: some files Mathcad opens fine
   (including templates it ships) don't match. A mismatch raises an alert only when that file's previous save matched.
 

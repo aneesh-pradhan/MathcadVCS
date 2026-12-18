@@ -161,6 +161,8 @@ internal sealed class HistoryForm : Form
         VersionKind.UserSave => "Your save",
         VersionKind.Baseline => "When opened",
         VersionKind.PreRestore => "Before restore",
+        VersionKind.LiveExtract => "Save-free snapshot",
+        VersionKind.MathcadAutosave => "Mathcad autosave",
         _ => k.ToString(),
     };
 
@@ -180,7 +182,8 @@ internal sealed class HistoryForm : Form
         var sel = SelectedVersions;
         var file = CurrentFile;
         _open.Enabled = _saveAs.Enabled = _reveal.Enabled = sel.Count == 1;
-        _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath);
+        _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) &&
+                              !_settings.IsMathcadAutosaveFile(file.SourcePath);
         _compare.Enabled = (sel.Count is 1 or 2) && File.Exists(_settings.DiffToolPath);
         _compare.Text = sel.Count == 2 ? "Compare selected" : "Compare with previous";
         if (sel.Count == 1)
@@ -188,7 +191,7 @@ internal sealed class HistoryForm : Form
             var v = sel[0];
             var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status}" };
             lines.AddRange(v.Messages.Select(m => "  " + m));
-            if (v.RegionErrors.Count > 0) { lines.Add("Region errors reported by Mathcad at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
+            if (v.RegionErrors.Count > 0) { lines.Add("Equation errors Mathcad reported at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
             if (v.Note is { } n) lines.Add("Note: " + n);
             _details.Text = string.Join(Environment.NewLine, lines);
         }
@@ -230,6 +233,9 @@ internal sealed class HistoryForm : Form
             return;
         }
         var warn = v.IsGood ? "" : $"\n\nWarning: this version failed its integrity check ({v.Status}).";
+        if (v.Kind == VersionKind.LiveExtract)
+            warn += "\n\nThis is a save-free snapshot: its equations are current as of that time, but text, plots and images " +
+                    "come from an earlier version (see its note). Consider opening a copy first.";
         if (MessageBox.Show(this, $"Replace\n{file.SourcePath}\nwith the version from {v.Time.LocalDateTime:F}?\n\n" +
                 "The current file is saved in history first, so you can undo this." + warn,
                 "Restore version", MessageBoxButtons.OKCancel, v.IsGood ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK) return;
