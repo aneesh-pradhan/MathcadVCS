@@ -116,4 +116,23 @@ public class WorksheetDiffTests
         Assert.Empty(diff.Items);
         Assert.Equal("No changes to equations, text, plots or pictures.", diff.Summary);
     }
+
+    [Fact]
+    public void Default_style_written_or_left_out_is_the_same_equation()
+    {
+        // Mathcad's samples write <ml:mult style="default">; Mathcad 15 re-saves it as <ml:mult/>.
+        static string Product(string mult) =>
+            "<region region-id=\"95\" left=\"36\" top=\"174\" width=\"108\" height=\"15\"><math><ml:define>" +
+            "<ml:id xml:space=\"preserve\">g</ml:id>" +
+            $"<ml:apply>{mult}<ml:id xml:space=\"preserve\">a</ml:id><ml:id xml:space=\"preserve\">b</ml:id></ml:apply>" +
+            "</ml:define></math></region>";
+
+        var shipped = Sheet(Product("<ml:mult style=\"default\"></ml:mult>"));
+        var resaved = Sheet(Product("<ml:mult/>"));
+        Assert.Empty(WorksheetDiff.Compare(shipped, resaved).Items);
+
+        // Any other style changes how the product is shown, so it still counts.
+        var spaced = Sheet(Product("<ml:mult style=\"space\"/>"));
+        Assert.Single(WorksheetDiff.Compare(resaved, spaced).Items);
+    }
 }

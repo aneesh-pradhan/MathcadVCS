@@ -291,12 +291,16 @@ public static partial class WorksheetDiff
             Bytes(id) is { } b ? Convert.ToHexString(SHA256.HashData(b), 0, 12) : "missing";
     }
 
-    /// <summary>XML without insignificant whitespace or namespace-prefix differences.</summary>
+    /// <summary>
+    /// XML without insignificant whitespace, namespace-prefix differences or style="default" (Mathcad writes it in
+    /// some files and leaves it out when it re-saves them; both mean the same).
+    /// </summary>
     private static string Canonical(XElement e)
     {
         var copy = new XElement(e);
         foreach (var t in copy.DescendantNodes().OfType<XText>().Where(t => string.IsNullOrWhiteSpace(t.Value)).ToList()) t.Remove();
-        foreach (var a in copy.DescendantsAndSelf().Attributes().Where(a => a.IsNamespaceDeclaration).ToList()) a.Remove();
+        foreach (var a in copy.DescendantsAndSelf().Attributes()
+                     .Where(a => a.IsNamespaceDeclaration || (a.Name == "style" && a.Value == "default")).ToList()) a.Remove();
         return Strip(copy);
 
         static string Strip(XElement x) =>
