@@ -24,8 +24,9 @@ your work.
   as errors (for example "undefined variable: x"). A new error triggers an immediate save-free snapshot and a tray
   warning that saving may crash Mathcad but your work is backed up. Errors are also listed on each version.
 - **Crash recovery.** If Mathcad exits with a crash code, MathcadVCS lists every sheet that had unsaved changes with its
-  newest version and offers to open those versions in Mathcad as copies. If Mathcad stops responding for 15 seconds,
-  a warning says which versions are safe.
+  newest version and offers to open those versions in Mathcad as copies. If Mathcad stops responding for 15 seconds
+  (a frozen window, not a long calculation, which Mathcad keeps answering through), a warning says which versions
+  are safe.
 - **Keeps Mathcad's autosave files.** Anything Mathcad writes to its autosave folder
   (`%APPDATA%\Mathsoft\Mathcad\14\Autosave`) is copied into the history, since Mathcad deletes those files itself.
 - **Recovers work after a close.** Because Mathcad clears its own "unsaved changes" flag when a copy is saved (see

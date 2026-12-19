@@ -66,6 +66,23 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
 - `<identityInfo>` (revision, versionID, parentVersionID) changes on every save, even with no edits. The history store
   ignores it, along with the digest line, when deciding whether a version is a duplicate.
 
+### Busy versus hung
+
+Tested with a throwaway sheet looping 400 million times (about 50 s of computing) and by suspending the Mathcad
+process to simulate a hang:
+
+- **During a long calculation Mathcad is not "hung".** Started from Mathcad's own UI (Ctrl+F9), it kept pumping
+  messages: `Process.Responding` stayed true for the whole run and every automation call was answered within the
+  poll. A calculation forced by an automation call (`GetValue` on an uncalculated result) runs inside that call
+  instead.
+- **Opening a sheet through automation does not calculate it.** `Worksheets.Open` returned in about 1 s; the results
+  were computed only when something asked for them.
+- **A call into a hung Mathcad blocks until it recovers.** The COM message filter only sees calls Mathcad *rejects*; a
+  frozen Mathcad neither answers nor rejects, so one poll sat in a single call for 206 s. Hang detection therefore
+  runs on its own watchdog thread, never on the thread that calls Mathcad.
+- **`Process.Responding`** sends the window a message with a 5 s timeout. Once Windows has flagged the window as hung,
+  later checks return false at once.
+
 ## Other
 
 - Mathcad's own autosave folder is `%APPDATA%\Mathsoft\Mathcad\14\Autosave`; it was empty after a normal save.

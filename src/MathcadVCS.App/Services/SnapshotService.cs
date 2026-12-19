@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using MathcadVCS.App.Com;
@@ -32,13 +33,20 @@ internal sealed record CrashEvent(int? ExitCode, IReadOnlyList<RecoverableSheet>
 ///     d. Remember when our SaveAs cleared Mathcad's "needs save" flag; if the sheet is then closed without the user
 ///        saving or editing again, the only copy of that work is ours, so raise <see cref="UnsavedWorkOnClose"/>.
 ///  3. If Mathcad disappears with a non-zero exit code, it crashed: raise <see cref="MathcadCrashed"/> with the newest
-///     version of every sheet that was open. If it stops responding, raise <see cref="MathcadNotResponding"/>.
+///     version of every sheet that was open.
+///
+/// A separate watchdog thread raises <see cref="MathcadNotResponding"/> when Mathcad's window stops responding for
+/// <see cref="HangThreshold"/>. It can't live in the poll loop: a call into a hung Mathcad blocks until Mathcad
+/// recovers (verified by suspending Mathcad: one poll took 206 s), so the poll thread would never get to warn.
 /// </summary>
 internal sealed class SnapshotService : IDisposable
 {
     private static readonly TimeSpan ScanAfterActivity = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ErrorSnapshotSpacing = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan HangThreshold = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan WatchInterval = TimeSpan.FromSeconds(2);
+    /// <summary>Between checks while Mathcad is unresponsive; each such check already takes about 5 s.</summary>
+    private static readonly TimeSpan WatchIntervalWhileHung = TimeSpan.FromMilliseconds(500);
 
     private readonly HistoryStore _store;
     private readonly WorksheetValidator _validator;
@@ -51,8 +59,14 @@ internal sealed class SnapshotService : IDisposable
     private volatile bool _stopping;
     private volatile bool _snapshotRequested;
     private volatile IReadOnlyList<string> _openPaths = [];
-    private DateTimeOffset? _unresponsiveSince;
-    private bool _unresponsiveReported;
+    private readonly HangTracker _hang = new(HangThreshold);
+    private readonly ManualResetEvent _stopped = new(false);
+    private readonly object _statusGate = new();
+    private Thread? _watchdog;
+    /// <summary>Mathcad's process id as of the last poll (0: not attached); read by the watchdog.</summary>
+    private volatile int _mathcadPid;
+    /// <summary>The open sheets as of the last poll, for the watchdog's warning; replaced, never mutated.</summary>
+    private volatile IReadOnlyList<(TrackedFile File, bool Unsaved)> _sheetsForWatchdog = [];
 
     public event Action<string>? StatusChanged;
     public event Action<TrackedFile, VersionEntry>? SnapshotStored;
@@ -80,6 +94,8 @@ internal sealed class SnapshotService : IDisposable
         _thread = new Thread(Run) { IsBackground = true, Name = "MathcadVCS poll" };
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.Start();
+        _watchdog = new Thread(Watch) { IsBackground = true, Name = "MathcadVCS hang watchdog" };
+        _watchdog.Start();
     }
 
     public void RequestSnapshotNow()
@@ -107,7 +123,7 @@ internal sealed class SnapshotService : IDisposable
             {
                 // Typically RPC_E_CALL_REJECTED (Mathcad busy / modal dialog) or a disconnected server. Try again next poll.
                 Log.Warn($"Poll COM error {ex.HResult:X8}: {ex.Message}");
-                if (MathcadBridge.IsMathcadRunning) NoteUnresponsive(bridge);
+                if (MathcadBridge.IsMathcadRunning) NoteBusy();
                 else SetStatus($"Mathcad not responding ({ex.HResult:X8})");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -115,6 +131,7 @@ internal sealed class SnapshotService : IDisposable
                 SetStatus($"Error: {ex.Message}");
                 Log.Error("Poll failed", ex);
             }
+            PublishForWatchdog(bridge);
             _wake.WaitOne(TimeSpan.FromSeconds(_settings.PollSeconds)); // STA wait pumps COM messages
         }
         Log.Info("Poll loop stopped");
@@ -132,14 +149,13 @@ internal sealed class SnapshotService : IDisposable
             if (MathcadBridge.IsMathcadRunning)
             {
                 // Starting up, showing a modal dialog, or hung. Keep tracking the open sheets either way.
-                if (_sheets.Count > 0) NoteUnresponsive(bridge);
+                if (_sheets.Count > 0) NoteBusy();
                 else SetStatus("Waiting for Mathcad 15…");
                 return;
             }
             var exitCode = bridge.TakeExitCode();
             if (_sheets.Count > 0) HandleMathcadExit(exitCode);
             _openPaths = [];
-            ClearUnresponsive();
             SetStatus("Waiting for Mathcad 15…");
             return;
         }
@@ -158,7 +174,6 @@ internal sealed class SnapshotService : IDisposable
         var gone = _sheets.Keys.Where(k => !open.Any(w => string.Equals(w.Key, k, StringComparison.OrdinalIgnoreCase))).ToList();
         if (gone.Count > 0) HandleClosed(gone, "closed", renamedTo: newKeys);
 
-        ClearUnresponsive();
         var dirty = open.Count(w => w.NeedsSave);
         var withErrors = _sheets.Values.Count(s => s.CurrentErrors.Any(IsRealError));
         SetStatus(_settings.AutoSnapshotPaused
@@ -467,44 +482,65 @@ internal sealed class SnapshotService : IDisposable
     }
 
     /// <summary>
-    /// Mathcad exists but rejected or ignored our calls. A modal dialog makes it reject calls while its window still
-    /// responds; a hang (or a crash waiting on Windows Error Reporting) makes the window stop responding as well.
+    /// Mathcad exists but rejected our calls, typically because a modal dialog is open. Whether it is actually hung is
+    /// the watchdog's call; don't overwrite its "not responding" status.
     /// </summary>
-    private void NoteUnresponsive(MathcadBridge bridge)
+    private void NoteBusy()
     {
-        var responding = true;
-        try
-        {
-            if (bridge.AttachedProcess is { } p && !p.HasExited)
-            {
-                p.Refresh();
-                responding = p.Responding;
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-
-        if (responding)
-        {
-            _unresponsiveSince = null;
-            SetStatus("Mathcad is busy (a dialog may be open); will retry");
-            return;
-        }
-        var now = DateTimeOffset.Now;
-        _unresponsiveSince ??= now;
-        SetStatus($"Mathcad is not responding (for {(int)(now - _unresponsiveSince.Value).TotalSeconds}s)");
-        if (_unresponsiveReported || now - _unresponsiveSince.Value < HangThreshold) return;
-        _unresponsiveReported = true;
-        Log.Warn("ALERT Mathcad is not responding");
-        MathcadNotResponding?.Invoke(_sheets.Values
-            .Select(s => new RecoverableSheet(s.File, _store.LatestGood(s.File), s.LastNeedsSave || s.PendingSnapshot is not null))
-            .ToList());
+        if (!_hang.IsUnresponsive) SetStatus("Mathcad is busy (a dialog may be open); will retry");
     }
 
-    private void ClearUnresponsive()
+    private void PublishForWatchdog(MathcadBridge bridge)
     {
-        if (_unresponsiveReported) Log.Info("Mathcad is responding again");
-        _unresponsiveSince = null;
-        _unresponsiveReported = false;
+        int pid;
+        try { pid = bridge.AttachedProcess is { HasExited: false } p ? p.Id : 0; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { pid = 0; }
+        _mathcadPid = pid;
+        _sheetsForWatchdog = _sheets.Values.Select(st => (st.File, st.LastNeedsSave || st.PendingSnapshot is not null)).ToList();
+    }
+
+    /// <summary>The watchdog loop: checks whether Mathcad's window responds, independently of the poll thread.</summary>
+    private void Watch()
+    {
+        while (!_stopping)
+        {
+            try { CheckResponsive(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Error("Hang check failed", ex); }
+            _stopped.WaitOne(_hang.IsUnresponsive ? WatchIntervalWhileHung : WatchInterval);
+        }
+    }
+
+    private void CheckResponsive()
+    {
+        var pid = _mathcadPid;
+        if (pid == 0) { _hang.Reset(); return; }
+        bool responding;
+        // Stamped before asking: a check that times out shows Mathcad was already unresponsive when it started.
+        var checkedAt = DateTimeOffset.Now;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            if (p.HasExited) { _hang.Reset(); return; }
+            responding = p.Responding; // asks the window with a 5 s timeout, so a hung Mathcad makes this call slow
+        }
+        catch (ArgumentException) { _hang.Reset(); return; } // the process is gone
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return; }
+        if (_stopping) return;
+
+        switch (_hang.Observe(responding, checkedAt))
+        {
+            case HangChange.Hung:
+                Log.Warn($"ALERT Mathcad is not responding (for {HangThreshold.TotalSeconds:0}s)");
+                MathcadNotResponding?.Invoke(_sheetsForWatchdog
+                    .Select(s => new RecoverableSheet(s.File, _store.LatestGood(s.File), s.Unsaved))
+                    .ToList());
+                break;
+            case HangChange.Recovered:
+                Log.Info("Mathcad is responding again");
+                SetStatus("Mathcad is responding again");
+                break;
+        }
+        if (_hang.UnresponsiveFor(DateTimeOffset.Now) is { } t) SetStatus($"Mathcad is not responding (for {(int)t.TotalSeconds}s)");
     }
 
     /// <param name="renamedTo">Sheets that appeared in the same poll. An untitled sheet that vanishes while one appears
@@ -542,8 +578,11 @@ internal sealed class SnapshotService : IDisposable
 
     private void SetStatus(string s)
     {
-        if (s == Status) return;
-        Status = s;
+        lock (_statusGate) // the poll thread and the watchdog both report status
+        {
+            if (s == Status) return;
+            Status = s;
+        }
         StatusChanged?.Invoke(s);
     }
 
@@ -551,7 +590,9 @@ internal sealed class SnapshotService : IDisposable
     {
         _stopping = true;
         _wake.Set();
+        _stopped.Set();
         _thread?.Join(TimeSpan.FromSeconds(10));
+        _watchdog?.Join(TimeSpan.FromSeconds(7)); // may be inside a 5 s responsiveness check
         _wake.Dispose();
     }
 
