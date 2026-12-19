@@ -24,7 +24,13 @@ internal sealed class HistoryForm : Form
     private readonly Button _saveAs = new() { Text = "Save copy as…", AutoSize = true };
     private readonly Button _restoreBtn = new() { Text = "Restore to original…", AutoSize = true };
     private readonly Button _compare = new() { Text = "Open in Worksheet Compare", AutoSize = true };
-    private readonly Dictionary<(string, string), string[]> _diffCache = new();
+    private readonly Dictionary<(string, string), DiffView> _diffCache = new();
+    private readonly GraphicChangesPanel _graphics = new();
+    private SplitContainer? _rightSplit;
+    private readonly SplitContainer _detailSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Panel2Collapsed = true };
+
+    /// <summary>A diff as shown: the change list, and the plots and pictures to show before/after.</summary>
+    private sealed record DiffView(string[] Lines, IReadOnlyList<DiffItem> Graphics);
     private readonly Button _reveal = new() { Text = "Show file", AutoSize = true };
     private readonly Button _labelBtn = new() { Text = "Label…", AutoSize = true };
     private readonly Button _pinBtn = new() { Text = "Pin", AutoSize = true };
@@ -71,7 +77,10 @@ internal sealed class HistoryForm : Form
 
         var right = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
         right.Panel1.Controls.Add(_versions);
-        right.Panel2.Controls.Add(_details);
+        _detailSplit.Panel1.Controls.Add(_details);
+        _detailSplit.Panel2.Controls.Add(_graphics);
+        right.Panel2.Controls.Add(_detailSplit);
+        _rightSplit = right;
 
         var rightHost = new Panel { Dock = DockStyle.Fill };
         rightHost.Controls.Add(right);
@@ -218,7 +227,7 @@ internal sealed class HistoryForm : Form
                               !_settings.IsMathcadAutosaveFile(file.SourcePath);
         _compare.Enabled = (sel.Count is 1 or 2) && File.Exists(_settings.DiffToolPath);
         _compare.Text = sel.Count == 2 ? "Open both in Worksheet Compare" : "Open in Worksheet Compare";
-        if (file is null || sel.Count == 0) { _details.Text = ""; return; }
+        if (file is null || sel.Count == 0) { _details.Text = ""; ShowGraphics([]); return; }
         if (sel.Count == 1)
         {
             var v = sel[0];
@@ -230,11 +239,13 @@ internal sealed class HistoryForm : Form
             if (v.Note is { } n) lines.Add("Note: " + n);
             lines.Add("");
             var prev = _store.ListVersions(file).SkipWhile(e => e.Id != v.Id).Skip(1).FirstOrDefault();
-            if (prev is null) lines.Add("This is the oldest version.");
+            if (prev is null) { lines.Add("This is the oldest version."); ShowGraphics([]); }
             else
             {
                 lines.Add($"Changes since the previous version ({KindLabel(prev.Kind).ToLowerInvariant()}, {prev.Time.LocalDateTime:g}):");
-                lines.AddRange(DiffLines(file, prev, v));
+                var view = Diff(file, prev, v);
+                lines.AddRange(view.Lines);
+                ShowGraphics(view.Graphics);
             }
             _details.Text = string.Join(Environment.NewLine, lines);
         }
@@ -245,35 +256,56 @@ internal sealed class HistoryForm : Form
             {
                 $"Changes from {KindLabel(older.Kind).ToLowerInvariant()} ({older.Time.LocalDateTime:g}) to {KindLabel(newer.Kind).ToLowerInvariant()} ({newer.Time.LocalDateTime:g}):",
             };
-            lines.AddRange(DiffLines(file, older, newer));
+            var view = Diff(file, older, newer);
+            lines.AddRange(view.Lines);
+            ShowGraphics(view.Graphics);
             _details.Text = string.Join(Environment.NewLine, lines);
         }
-        else _details.Text = $"{sel.Count} versions selected. Select one to see what it changed, or two to compare them.";
+        else
+        {
+            _details.Text = $"{sel.Count} versions selected. Select one to see what it changed, or two to compare them.";
+            ShowGraphics([]);
+        }
     }
 
     private static string SizeText(VersionEntry v) =>
         v.Compressed ? $"{v.Size / 1024.0:0.0} KB ({v.StoredSize / 1024.0:0.0} KB stored)" : $"{v.Size / 1024.0:0.0} KB";
 
-    /// <summary>The equation/text change list between two versions, cached since versions never change.</summary>
-    private string[] DiffLines(TrackedFile file, VersionEntry older, VersionEntry newer)
+    private void ShowGraphics(IReadOnlyList<DiffItem> changes)
+    {
+        _graphics.ShowChanges(changes);
+        var show = changes.Count > 0;
+        if (_detailSplit.Panel2Collapsed == !show) return;
+        _detailSplit.Panel2Collapsed = !show;
+        if (!show) return;
+        // Make room for the cards (about 315 px) under a readable change list, taking it from the version list.
+        if (_rightSplit is { } r && r.Panel2.Height < 455)
+            r.SplitterDistance = Math.Max(100, Math.Min(r.SplitterDistance, r.Height - r.SplitterWidth - 455));
+        _detailSplit.SplitterDistance = Math.Max(120, _detailSplit.Height - 315); // keep the change list readable
+    }
+
+    /// <summary>The change list between two versions, cached since versions never change.</summary>
+    private DiffView Diff(TrackedFile file, VersionEntry older, VersionEntry newer)
     {
         if (_diffCache.TryGetValue((older.Id, newer.Id), out var cached)) return cached;
-        string[] result;
+        DiffView result;
         try
         {
             var a = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, older), Path.GetExtension(older.FileName));
             var b = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, newer), Path.GetExtension(newer.FileName));
-            if (a is null || b is null) result = ["  (Can't compare: not an XML worksheet.)"];
+            if (a is null || b is null) result = new(["  (Can't compare: not an XML worksheet.)"], []);
             else
             {
                 var diff = WorksheetDiff.Compare(a, b);
-                result = [$"  {diff.Summary}" + (diff.Unchanged > 0 ? $" · {diff.Unchanged} unchanged" : ""), .. diff.Lines().Select(l => "  " + l)];
+                result = new([$"  {diff.Summary}" + (diff.Unchanged > 0 ? $" · {diff.Unchanged} unchanged" : ""), .. diff.Lines().Select(l => "  " + l)],
+                    diff.GraphicChanges().ToList());
             }
         }
         catch (Exception ex) when (ex is XmlException or InvalidDataException or IOException)
         {
-            result = [$"  (Can't compare: one of these versions is not readable. {ex.Message})"];
+            result = new([$"  (Can't compare: one of these versions is not readable. {ex.Message})"], []);
         }
+        if (_diffCache.Count >= 200) _diffCache.Clear(); // entries hold pictures; keep memory bounded
         _diffCache[(older.Id, newer.Id)] = result;
         return result;
     }

@@ -114,6 +114,6 @@ public class WorksheetDiffTests
         var s = Sheet(Eq(10, 10, "a", "1"), Text(10, 40, "hello"));
         var diff = WorksheetDiff.Compare(s, s);
         Assert.Empty(diff.Items);
-        Assert.Equal("No changes to equations or text.", diff.Summary);
+        Assert.Equal("No changes to equations, text, plots or pictures.", diff.Summary);
     }
 }

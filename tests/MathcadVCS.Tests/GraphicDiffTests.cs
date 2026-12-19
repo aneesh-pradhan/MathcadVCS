@@ -1,0 +1,165 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using MathcadVCS.Core;
+
+namespace MathcadVCS.Tests;
+
+public class GraphicDiffTests
+{
+    private const string Ml = "http://schemas.mathsoft.com/math30";
+
+    /// <summary>Enough of a PNG for its header to give a size.</summary>
+    private static byte[] Png(int w, int h, byte tag = 0) =>
+    [
+        0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+        (byte)(w >> 24), (byte)(w >> 16), (byte)(w >> 8), (byte)w, (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h, 8, 6, 0, 0, 0, tag,
+    ];
+
+    private static string Gzip(byte[] data, DateTime? stamp = null)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true)) gz.Write(data);
+        var bytes = ms.ToArray();
+        // The gzip header's mtime field (bytes 4–7): Mathcad's own writer fills it, so the same plot can differ here.
+        var t = (int)((stamp ?? DateTime.UnixEpoch).Subtract(DateTime.UnixEpoch).TotalSeconds);
+        BitConverter.GetBytes(t).CopyTo(bytes, 4);
+        return Convert.ToBase64String(bytes);
+    }
+
+    private sealed class SheetBuilder
+    {
+        private readonly List<string> _regions = [];
+        private readonly List<string> _items = [];
+        private int _nextItem;
+        private int _nextRegion;
+
+        public SheetBuilder(int firstItemId = 1) => _nextItem = firstItemId;
+
+        private int Item(string base64, bool gzip = false)
+        {
+            var id = _nextItem++;
+            _items.Add($"<item item-id=\"{id}\"{(gzip ? " content-encoding=\"gzip\"" : "")}>{base64}</item>");
+            return id;
+        }
+
+        public SheetBuilder Eq(double top, string name, string value)
+        {
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"40\" height=\"12\"><math>" +
+                         $"<ml:define><ml:id xml:space=\"preserve\">{name}</ml:id><ml:real>{value}</ml:real></ml:define></math></region>");
+            return this;
+        }
+
+        public SheetBuilder Plot(double top, string definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1)
+        {
+            var plot = Item(Gzip(Encoding.UTF8.GetBytes(definition), gzipStamp), gzip: true);
+            var rendering = Item(Convert.ToBase64String(Png(267, 200, look)));
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"{width}\" height=\"{height}\">" +
+                         $"<plot disable-calc=\"false\" item-idref=\"{plot}\"/><rendering item-idref=\"{rendering}\"/></region>");
+            return this;
+        }
+
+        public SheetBuilder Picture(double top, int pw, int ph, byte tag = 0, double width = 100, double height = 80)
+        {
+            var png = Item(Convert.ToBase64String(Png(pw, ph, tag)));
+            var rendering = Item(Convert.ToBase64String(Png(pw, ph, tag)));
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"{width}\" height=\"{height}\">" +
+                         $"<picture><png item-idref=\"{png}\" display-width=\"{width}\" display-height=\"{height}\"/></picture>" +
+                         $"<rendering item-idref=\"{rendering}\"/></region>");
+            return this;
+        }
+
+        public string Build() =>
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<worksheet version=\"3.0.3\" xmlns=\"http://schemas.mathsoft.com/worksheet30\" " +
+            $"xmlns:ml=\"{Ml}\"><regions>{string.Concat(_regions)}</regions><binaryContent>{string.Concat(_items)}</binaryContent></worksheet>";
+    }
+
+    [Fact]
+    public void Renumbered_items_and_regzipped_plots_are_not_changes()
+    {
+        var older = new SheetBuilder(1).Eq(10, "a", "1").Plot(40, "plot A", DateTime.UnixEpoch.AddDays(1)).Picture(300, 64, 48).Build();
+        var newer = new SheetBuilder(50).Eq(10, "a", "1").Plot(40, "plot A", DateTime.UnixEpoch.AddDays(9)).Picture(300, 64, 48).Build();
+        var diff = WorksheetDiff.Compare(older, newer);
+        Assert.Empty(diff.Items);
+        Assert.Equal(3, diff.Unchanged);
+    }
+
+    [Fact]
+    public void A_changed_plot_is_reported_where_it_is_with_both_pictures()
+    {
+        var older = new SheetBuilder().Eq(10, "a", "1").Plot(40, "plot A", look: 1).Build();
+        var newer = new SheetBuilder().Eq(10, "a", "1").Plot(40, "plot A, trace 2 added", look: 2).Build();
+        var diff = WorksheetDiff.Compare(older, newer);
+        Assert.Equal(["~ [plot] below “a := 1”: the plot changed (data, traces, axes or formatting)"], diff.Lines());
+        var change = Assert.Single(diff.GraphicChanges());
+        Assert.Equal((267, 200), WorksheetDiff.ImageSize(change.Before!.Graphic!.Image));
+        Assert.NotNull(change.After!.Graphic!.Image);
+        Assert.NotEqual(change.Before.Graphic.Image, change.After.Graphic.Image);
+    }
+
+    [Fact]
+    public void A_picture_whose_image_changes_is_detected_even_with_the_same_item_number()
+    {
+        var older = new SheetBuilder().Eq(10, "a", "1").Picture(40, 64, 48, tag: 1).Build();
+        var newer = new SheetBuilder().Eq(10, "a", "1").Picture(40, 64, 48, tag: 2).Build();
+        Assert.Equal(["~ [picture] below “a := 1”: image changed"], WorksheetDiff.Compare(older, newer).Lines());
+    }
+
+    [Fact]
+    public void Replaced_and_resized_pictures_say_how()
+    {
+        var older = new SheetBuilder().Eq(10, "a", "1").Picture(40, 64, 48, width: 100, height: 80).Build();
+        var newer = new SheetBuilder().Eq(10, "a", "1").Picture(40, 640, 480, width: 150, height: 120).Build();
+        Assert.Equal(["~ [picture] below “a := 1”: image replaced (64×48 px → 640×480 px); resized 100×80 → 150×120 pt"],
+            WorksheetDiff.Compare(older, newer).Lines());
+
+        var resizedOnly = new SheetBuilder().Eq(10, "a", "1").Picture(40, 64, 48, width: 50, height: 40).Build();
+        Assert.Equal(["~ [picture] below “a := 1”: resized 100×80 → 50×40 pt"], WorksheetDiff.Compare(older, resizedOnly).Lines());
+    }
+
+    [Fact]
+    public void Added_and_removed_plots_are_listed()
+    {
+        var older = new SheetBuilder().Plot(5, "first").Eq(100, "b", "2").Build();
+        var newer = new SheetBuilder().Eq(100, "b", "2").Plot(300, "second").Build();
+        Assert.Equal(["− [plot] at the top of the sheet", "+ [plot] below “b := 2”"], WorksheetDiff.Compare(older, newer).Lines());
+    }
+
+    [Fact]
+    public void Image_sizes_are_read_from_png_and_jpeg_headers()
+    {
+        Assert.Equal((640, 480), WorksheetDiff.ImageSize(Png(640, 480)));
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0x01, 0xE0, 0x02, 0x80, 3, 0, 0, 0];
+        Assert.Equal((640, 480), WorksheetDiff.ImageSize(jpeg));
+        Assert.Equal((0, 0), WorksheetDiff.ImageSize([1, 2, 3]));
+        Assert.Equal((0, 0), WorksheetDiff.ImageSize(null));
+    }
+
+    private const string ShippedSheet = @"C:\Program Files (x86)\Mathcad\Mathcad 15\Resource Center\EN\qsheet\Applications\dampharm.xmcd";
+
+    [Fact]
+    public void Real_Mathcad_sheet_renumbered_is_unchanged_and_one_edited_plot_is_found()
+    {
+        if (!File.Exists(ShippedSheet)) return; // needs a local Mathcad 15 install
+        var xml = WorksheetValidator.ReadWorksheetXml(File.ReadAllBytes(ShippedSheet), ".xmcd")!;
+        var regions = WorksheetDiff.ReadRegions(xml);
+        var plots = regions.Where(r => r.Kind == "plot").ToList();
+        Assert.NotEmpty(plots);
+        Assert.All(plots, p => Assert.DoesNotContain("missing", p.Graphic!.ContentHash));
+        Assert.All(plots, p => Assert.True(WorksheetDiff.ImageSize(p.Graphic!.Image).Width > 0));
+        Assert.Contains(regions, r => r.Kind == "picture" && r.Graphic!.PixelWidth > 0);
+
+        // Mathcad renumbers binary items on save; that alone must not look like a change.
+        var renumbered = Regex.Replace(xml, @"(item-id(?:ref)?="")(\d+)("")", m => $"{m.Groups[1].Value}{int.Parse(m.Groups[2].Value) + 1000}{m.Groups[3].Value}");
+        Assert.Empty(WorksheetDiff.Compare(xml, renumbered).Items);
+
+        // Edit the first plot's definition: exactly that plot is reported.
+        var plotItem = Regex.Match(xml, @"<plot [^>]*item-idref=""(\d+)""").Groups[1].Value;
+        var edited = Regex.Replace(xml, $@"(<item item-id=""{plotItem}"" content-encoding=""gzip"">)[^<]+",
+            m => m.Groups[1].Value + Gzip(Encoding.UTF8.GetBytes("edited plot")));
+        var diff = WorksheetDiff.Compare(xml, edited);
+        var change = Assert.Single(diff.Items);
+        Assert.Equal(("plot", ChangeKind.Changed), (change.Any.Kind, change.Kind));
+        Assert.StartsWith("~ [plot] below “", Assert.Single(diff.Lines()));
+    }
+}

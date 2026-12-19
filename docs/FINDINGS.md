@@ -63,6 +63,19 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
   line break) removed.** This was confirmed on fresh Mathcad 15 saves. However, 4 of 9 templates Mathcad ships
   (`template\EN\*.xmct`) and PTC's diff-tool test files (worksheet format 2.0.2) do not match, and Mathcad opens them
   fine. So a mismatch is treated as a warning, not as corruption.
+- **Binary items.** Plots and pictures keep their content in `<binaryContent>` at the end of the file:
+  `<item item-id="N" content-encoding="gzip|none">` holding base64. Regions point to items by `item-idref`, and the
+  numbers change between saves, so the diff compares the items' (decompressed) bytes, never the numbers. The gzip
+  header holds a timestamp, so equal plots can differ in compressed bytes.
+  - A plot is `<plot item-idref="N"/>`: an undocumented binary (gzip) blob. Readable strings in it include class
+    names (`trace2D`, `axisFormat`, `graphData`) and UTF-16 labels such as the title and legend, but the trace
+    expressions are in a serialized expression tree. Plot changes are therefore detected and shown as pictures, not
+    itemized.
+  - A picture is `<picture>` holding one of `<png>`, `<jpg>` or `<metafile>` (WMF), each pointing to an item.
+  - Most regions also have `<rendering item-idref="N"/>`: a PNG of the region as Mathcad last drew it. For a plot,
+    this is the picture shown before/after in the history window.
+- Mathcad refused to open shipped Resource Center sheets through `Worksheets.Open` ("missing or invalid"); after the
+  suspend tests (see "Busy versus hung") it refused every file, so treat a long-running test session's Mathcad as suspect.
 - `<identityInfo>` (revision, versionID, parentVersionID) changes on every save, even with no edits. The history store
   ignores it, along with the digest line, when deciding whether a version is a duplicate.
 

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -8,10 +10,26 @@ public enum ChangeKind { Added, Removed, Changed, Moved }
 
 /// <summary>One region of a worksheet, reduced to what the diff compares and shows.</summary>
 /// <param name="Kind">"Equation", "Text", or the element name of other regions ("plot", "picture", …).</param>
-/// <param name="Display">One-line readable form: the equation as text, the text's words, or "[plot]".</param>
+/// <param name="Display">One-line readable form: the equation as text, the text's words, or for a plot or picture,
+/// where it is ("below “F := m·a”").</param>
 /// <param name="Key">What must be equal for two regions to count as the same content.</param>
 /// <param name="DefinedName">For a definition, what it defines ("F", "f(x)"); used to pair edited equations.</param>
-public sealed record DiffRegion(string Kind, string Display, string Key, double Left, double Top, string? DefinedName, string? Error);
+public sealed record DiffRegion(string Kind, string Display, string Key, double Left, double Top, string? DefinedName, string? Error)
+{
+    /// <summary>For plots, pictures and other embedded objects: what can be said about their content.</summary>
+    public GraphicInfo? Graphic { get; init; }
+}
+
+/// <summary>
+/// The measurable parts of a plot, picture or other embedded object. Mathcad stores a plot's definition as an
+/// undocumented binary item, so a plot change is detected (by hash) and shown as before/after pictures, not itemized.
+/// </summary>
+/// <param name="ContentHash">Hash of the binary item(s) holding the content (decompressed), not of the cached picture.</param>
+/// <param name="Width">Region width in points.</param>
+/// <param name="Height">Region height in points.</param>
+/// <param name="PixelWidth">A picture's own size in pixels (0 if unknown, e.g. plots).</param>
+/// <param name="Image">PNG or JPEG bytes to show: the picture itself, or Mathcad's cached rendering of a plot.</param>
+public sealed record GraphicInfo(string ContentHash, double Width, double Height, int PixelWidth, int PixelHeight, byte[]? Image);
 
 public sealed record DiffItem(ChangeKind Kind, DiffRegion? Before, DiffRegion? After)
 {
@@ -23,7 +41,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
     public int Count(ChangeKind k) => Items.Count(i => i.Kind == k);
 
     public string Summary =>
-        Items.Count == 0 ? "No changes to equations or text."
+        Items.Count == 0 ? "No changes to equations, text, plots or pictures."
         : string.Join(", ", new[] { (ChangeKind.Changed, "changed"), (ChangeKind.Added, "added"), (ChangeKind.Removed, "removed"), (ChangeKind.Moved, "moved") }
             .Where(p => Count(p.Item1) > 0).Select(p => $"{Count(p.Item1)} {p.Item2}"));
 
@@ -37,6 +55,8 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
             {
                 ChangeKind.Added => $"+ {label}{i.After!.Display}{Err(i.After)}",
                 ChangeKind.Removed => $"− {label}{i.Before!.Display}",
+                _ when i.Before!.Graphic is { } g1 && i.After!.Graphic is { } g2 =>
+                    $"~ {label}{i.After.Display}: {WorksheetDiff.DescribeGraphicChange(i.Any.Kind, g1, g2)}",
                 _ => $"~ {label}{i.Before!.Display}   →   {i.After!.Display}{Err(i.After)}",
             };
         }
@@ -47,6 +67,10 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
         static string Err(DiffRegion r) => r.Error is { Length: > 0 } e ? $"   ⚠ {e}" : "";
         static string Short(string s) => s.Length > 30 ? s[..29] + "…" : s;
     }
+
+    /// <summary>Changes to plots and pictures, in page order, for showing their before/after pictures.</summary>
+    public IEnumerable<DiffItem> GraphicChanges() =>
+        Items.Where(i => i.Kind != ChangeKind.Moved && (i.Before?.Graphic ?? i.After?.Graphic) is not null);
 }
 
 /// <summary>
@@ -115,6 +139,7 @@ public static partial class WorksheetDiff
         var root = XDocument.Parse(worksheetXml).Root;
         if (root is null || root.Name != Ws + "worksheet") throw new InvalidDataException("Not a Mathcad 14/15 XML worksheet.");
         var list = new List<DiffRegion>();
+        var items = new BinaryItems(root.Element(Ws + "binaryContent"));
         foreach (var region in root.Element(Ws + "regions")?.Descendants(Ws + "region") ?? [])
         {
             var content = region.Elements().FirstOrDefault(e => e.Name.LocalName is not ("metadata" or "indexes" or "rendering"));
@@ -138,13 +163,132 @@ public static partial class WorksheetDiff
                 case "area":
                     break; // its regions are listed on their own (Descendants)
                 default:
-                    var other = new XElement(content);
-                    other.Descendants().Where(d => d.Attribute("item-idref") is not null).Remove();
-                    list.Add(new DiffRegion(content.Name.LocalName, $"[{content.Name.LocalName}]", Canonical(other), left, top, null, null));
+                    list.Add(ReadGraphic(region, content, items, left, top));
                     break;
             }
         }
+        // Say where each plot or picture is, by the nearest equation or text above it.
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i].Graphic is null) continue;
+            var r = list[i];
+            var above = list.Where(o => o.Graphic is null && o.Top < r.Top)
+                .OrderByDescending(o => o.Top).ThenBy(o => Math.Abs(o.Left - r.Left)).FirstOrDefault();
+            list[i] = r with { Display = above is null ? "at the top of the sheet" : $"below “{Short(above.Display)}”" };
+        }
         return list;
+
+        static string Short(string s) => s.Length > 40 ? s[..39] + "…" : s;
+    }
+
+    /// <summary>
+    /// A plot, picture or other embedded object. Its XML only points into &lt;binaryContent&gt; (item-idref), and item
+    /// numbers change between saves, so each reference is replaced by a hash of the item it points to.
+    /// </summary>
+    private static DiffRegion ReadGraphic(XElement region, XElement content, BinaryItems items, double left, double top)
+    {
+        var kind = content.Name.LocalName;
+        var copy = new XElement(content);
+        var hashes = new List<string>();
+        foreach (var a in copy.DescendantsAndSelf().Attributes("item-idref").ToList())
+        {
+            var hash = items.Hash(a.Value);
+            hashes.Add(hash);
+            a.Value = hash;
+        }
+        var width = Num(region.Attribute("width")?.Value);
+        var height = Num(region.Attribute("height")?.Value);
+        var key = $"{Canonical(copy)} size={width:0.##}x{height:0.##}";
+
+        // What to show: a raster picture itself; otherwise (plots, metafiles) Mathcad's cached rendering if it is raster.
+        var raster = content.Elements().FirstOrDefault(e => e.Name.LocalName is "png" or "jpg");
+        var image = raster is null ? null : items.Bytes(raster.Attribute("item-idref")?.Value);
+        var (pw, ph) = ImageSize(image);
+        if (image is null || pw == 0)
+        {
+            var rendering = items.Bytes(region.Element(Ws + "rendering")?.Attribute("item-idref")?.Value);
+            image = ImageSize(rendering).Width > 0 ? rendering : null;
+            if (raster is null) (pw, ph) = (0, 0);
+        }
+        var graphic = new GraphicInfo(string.Join("+", hashes), width, height, pw, ph, image);
+        return new DiffRegion(kind, $"[{kind}]", key, left, top, null, null) { Graphic = graphic };
+    }
+
+    /// <summary>One line on how a plot or picture changed: its content, its pixel size, its size on the page.</summary>
+    public static string DescribeGraphicChange(string kind, GraphicInfo before, GraphicInfo after)
+    {
+        var parts = new List<string>();
+        if (before.ContentHash != after.ContentHash)
+        {
+            parts.Add(kind switch
+            {
+                "plot" => "the plot changed (data, traces, axes or formatting)",
+                "picture" when before.PixelWidth > 0 && after.PixelWidth > 0 &&
+                               (before.PixelWidth, before.PixelHeight) != (after.PixelWidth, after.PixelHeight) =>
+                    $"image replaced ({before.PixelWidth}×{before.PixelHeight} px → {after.PixelWidth}×{after.PixelHeight} px)",
+                "picture" => "image changed",
+                _ => "content changed",
+            });
+        }
+        if (Math.Abs(before.Width - after.Width) > 0.5 || Math.Abs(before.Height - after.Height) > 0.5)
+            parts.Add($"resized {before.Width:0.#}×{before.Height:0.#} → {after.Width:0.#}×{after.Height:0.#} pt");
+        return parts.Count == 0 ? "display settings changed" : string.Join("; ", parts);
+    }
+
+    /// <summary>Width and height of PNG or JPEG bytes, read from the header; (0, 0) if not recognized.</summary>
+    public static (int Width, int Height) ImageSize(byte[]? b)
+    {
+        if (b is null) return (0, 0);
+        if (b.Length >= 24 && b[0] == 0x89 && b[1] == (byte)'P' && b[2] == (byte)'N' && b[3] == (byte)'G')
+            return (BigEndian(b, 16), BigEndian(b, 20));
+        if (b.Length >= 4 && b[0] == 0xFF && b[1] == 0xD8)
+        {
+            var i = 2;
+            while (i + 9 < b.Length && b[i] == 0xFF)
+            {
+                var marker = b[i + 1];
+                var len = (b[i + 2] << 8) | b[i + 3];
+                // Start-of-frame markers (C0–CF except C4, C8, CC) carry height then width.
+                if (marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC)
+                    return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
+                i += 2 + len;
+            }
+        }
+        return (0, 0);
+
+        static int BigEndian(byte[] b, int at) => (b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3];
+    }
+
+    /// <summary>The worksheet's &lt;binaryContent&gt; items, decoded on demand.</summary>
+    private sealed class BinaryItems(XElement? binaryContent)
+    {
+        private readonly Dictionary<string, XElement> _items = (binaryContent?.Elements(Ws + "item") ?? [])
+            .Where(i => i.Attribute("item-id") is not null)
+            .GroupBy(i => i.Attribute("item-id")!.Value).ToDictionary(g => g.Key, g => g.First());
+        private readonly Dictionary<string, byte[]?> _decoded = [];
+
+        public byte[]? Bytes(string? id)
+        {
+            if (id is null || !_items.TryGetValue(id, out var item)) return null;
+            if (_decoded.TryGetValue(id, out var cached)) return cached;
+            byte[]? bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(Spaces().Replace(item.Value, ""));
+                if (string.Equals(item.Attribute("content-encoding")?.Value, "gzip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var gz = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+                    using var ms = new MemoryStream();
+                    gz.CopyTo(ms);
+                    bytes = ms.ToArray(); // compare content, not the gzip header (which holds a timestamp)
+                }
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException) { bytes = null; }
+            return _decoded[id] = bytes;
+        }
+
+        public string Hash(string id) =>
+            Bytes(id) is { } b ? Convert.ToHexString(SHA256.HashData(b), 0, 12) : "missing";
     }
 
     /// <summary>XML without insignificant whitespace or namespace-prefix differences.</summary>

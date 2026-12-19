@@ -41,8 +41,10 @@ your work.
   + v := F/m   ⚠ This variable is undefined.
   ```
 
-  Select two versions to compare them instead. Text regions are compared too; plots and pictures are reported as
-  changed when their content differs. From the window you can also:
+  Select two versions to compare them instead. Text regions are compared too. Plots and pictures are listed by
+  where they are ("plot below “F := m·a”") with what changed: a plot's data or settings, a picture replaced (with its
+  pixel size) or resized. Below the list, each changed plot or picture is shown before and after, with the pixels
+  that differ marked in red; click a picture to open it full size. From the window you can also:
   - open any version as a copy in Mathcad;
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
