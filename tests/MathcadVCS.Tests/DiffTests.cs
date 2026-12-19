@@ -46,6 +46,36 @@ public class MathTextTests
         Assert.Equal("summation(k, 1, n, k)", AddNs(Apply("summation", Id("k"), Real("1"), Id("n"), Id("k"))));
     }
 
+    private static string Lambda(string v, string body) => $"<ml:lambda><ml:boundVars>{Id(v)}</ml:boundVars>{body}</ml:lambda>";
+    private static string Bounds(string from, string to) => $"<ml:bounds>{from}{to}</ml:bounds>";
+    private static string Call(string f, string x) => $"<ml:apply>{Id(f)}{Id(x)}</ml:apply>";
+
+    [Fact]
+    public void Calculus_reads_like_math()
+    {
+        // Shapes as stored in Mathcad 15's own sample sheets.
+        Assert.Equal("d/dx f(x)", AddNs(Apply("derivative", Lambda("x", Call("f", "x")))));
+        Assert.Equal("d^2/dt^2 θ", AddNs(Apply("derivative", Lambda("t", Id("θ")), $"<ml:degree>{Real("2")}</ml:degree>")));
+        Assert.Equal("f'(x) := 0.5·(d/dx f(x))", AddNs(
+            "<ml:define><ml:function>" + Id("f'") + "<ml:boundVars>" + Id("x") + "</ml:boundVars></ml:function>" +
+            Apply("mult", Real("0.5"), $"<ml:parens>{Apply("derivative", Lambda("x", Call("f", "x")))}</ml:parens>") + "</ml:define>"));
+
+        Assert.Equal("∫(0..1) f(t1) dt1", AddNs(
+            $"<ml:apply><ml:integral auto-algorithm=\"false\" algorithm=\"adaptive\"/>{Lambda("t1", Call("f", "t1"))}{Bounds(Real("0"), Real("1"))}</ml:apply>"));
+        Assert.Equal("∫ f(x) dx", AddNs(Apply("integral", Lambda("x", Call("f", "x")))));
+
+        Assert.Equal("Σ(n=0..N) g(n)", AddNs(Apply("summation", Lambda("n", Call("g", "n")), Bounds(Real("0"), Id("N")))));
+        Assert.Equal("Σ(i) v[i]", AddNs(Apply("summation", Lambda("i", Apply("indexer", Id("v"), Id("i"))))));
+        Assert.Equal("∏(i=0..3) (s − i)", AddNs(Apply("product", Lambda("i", Apply("minus", Id("s"), Id("i"))), Bounds(Real("0"), Real("3")))));
+
+        Assert.Equal("lim(x→0) 1/x", AddNs(Apply("limit", Lambda("x", Apply("div", Real("1"), Id("x"))), Real("0"))));
+        Assert.Equal("lim(x→p⁻) h(x)", AddNs(
+            $"<ml:apply><ml:limit direction=\"left\"/>{Lambda("x", Call("h", "x"))}{Id("p")}</ml:apply>"));
+
+        // A sum is one term: what follows it is not part of its body.
+        Assert.Equal("Σ(n=0..N) g(n) + 1", AddNs(Apply("plus", Apply("summation", Lambda("n", Call("g", "n")), Bounds(Real("0"), Id("N"))), Real("1"))));
+    }
+
     [Fact]
     public void Live_xml_from_Mathcad_renders()
     {

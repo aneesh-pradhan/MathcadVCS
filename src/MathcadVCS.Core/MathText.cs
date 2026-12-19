@@ -126,10 +126,47 @@ public static class MathText
             case ("vectorize", 1): return new($"vectorize({R(args[0]).Text})", Atom);
             case ("indexer", >= 2): return new($"{Wrap(args[0], Postfix)}[{Join(args.Skip(1), ", ")}]", Postfix);
             case ("matcol", 2): return new($"{Wrap(args[0], Postfix)}<{R(args[1]).Text}>", Postfix);
+            case ("derivative" or "integral" or "summation" or "product" or "limit", _)
+                when Calculus(opName, op, args) is { } calculus: return calculus;
             case (not null, _): return new($"{opName}({Join(args, ", ")})", Atom);
         }
         // Function call: the operator is an expression (usually an id).
         return new($"{Wrap(op, Postfix)}({Join(args, ", ")})", Postfix);
+    }
+
+    /// <summary>
+    /// Derivatives, integrals, sums, products and limits. Mathcad stores each as the operator applied to a lambda (the
+    /// variable and the body), plus &lt;bounds&gt; (integral, Σ, ∏), &lt;degree&gt; (higher derivatives) or the point a
+    /// limit approaches. Shown as <c>d/dx f(x)</c>, <c>∫(0..1) f(x) dx</c>, <c>Σ(n=0..N) f(n)</c>, <c>lim(x→0⁺) g(x)</c>.
+    /// Null if the shape is unfamiliar, so it falls back to the generic form.
+    /// </summary>
+    private static Out? Calculus(string op, XElement opElement, List<XElement> args)
+    {
+        if (args.FirstOrDefault() is not { } lambda || lambda.Name != Ml + "lambda") return null;
+        var parts = lambda.Elements().ToList();
+        if (parts.Count != 2 || parts[0].Name.LocalName != "boundVars") return null;
+        var v = R(parts[0]).Text;
+        var body = Wrap(parts[1], Mul);
+        var extra = args.Skip(1).ToList();
+        var bounds = extra.FirstOrDefault(a => a.Name == Ml + "bounds")?.Elements().ToList();
+        string? From(int i) => bounds is { Count: 2 } ? R(bounds[i]).Text : null;
+
+        switch (op)
+        {
+            case "derivative":
+                var degree = extra.FirstOrDefault(a => a.Name == Ml + "degree")?.Elements().FirstOrDefault();
+                var n = degree is null ? "" : "^" + Wrap(degree, Atom);
+                return new($"d{n}/d{v}{n} {body}", Mul);
+            case "integral":
+                return new(bounds is { Count: 2 } ? $"∫({From(0)}..{From(1)}) {body} d{v}" : $"∫ {body} d{v}", Mul);
+            case "summation" or "product":
+                var symbol = op == "summation" ? "Σ" : "∏";
+                return new(bounds is { Count: 2 } ? $"{symbol}({v}={From(0)}..{From(1)}) {body}" : $"{symbol}({v}) {body}", Mul);
+            case "limit" when extra.Count == 1:
+                var side = opElement.Attribute("direction")?.Value switch { "left" => "⁻", "right" => "⁺", _ => "" };
+                return new($"lim({v}→{Wrap(extra[0], Atom)}{side}) {body}", Mul);
+        }
+        return null;
     }
 
     private static Out Infix(IEnumerable<XElement> operands, string sep, int prec, bool rightStrict = false)

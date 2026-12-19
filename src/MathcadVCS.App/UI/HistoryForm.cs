@@ -61,7 +61,8 @@ internal sealed class HistoryForm : Form
         _versions.Columns.Add("Label", 170);
         _versions.Columns.Add("Notes", 300);
 
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = false };
+        // Wraps onto a second row when the window is too narrow for every button (the default size is).
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = true };
         buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _onlyMarked]);
 
         var menu = new ContextMenuStrip();
