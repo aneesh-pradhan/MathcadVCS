@@ -163,7 +163,7 @@ internal sealed class GraphicChangesPanel : FlowLayoutPanel
     {
         try
         {
-            var path = Path.Combine(Path.GetTempPath(), "MathcadVCS", $"picture-{Guid.NewGuid():N}.png");
+            var path = Path.Combine(TempCopies.DefaultDir, $"picture-{Guid.NewGuid():N}.png");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             image.Save(path, ImageFormat.Png);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });

@@ -1,7 +1,10 @@
 namespace MathcadVCS.Core;
 
-public sealed class RestoreService(HistoryStore store, WorksheetValidator validator)
+/// <param name="tempDir">Where <see cref="MakeTempCopy"/> writes; defaults to <see cref="TempCopies.DefaultDir"/>.</param>
+public sealed class RestoreService(HistoryStore store, WorksheetValidator validator, string? tempDir = null)
 {
+    public string TempDir { get; } = tempDir ?? TempCopies.DefaultDir;
+
     /// <summary>
     /// Writes a stored version back to the worksheet's original path. The file currently on disk is first
     /// stored as a <see cref="VersionKind.PreRestore"/> version, so a restore can always be undone.
@@ -31,7 +34,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     /// <summary>A readable temp-folder copy named after the worksheet and version time.</summary>
     public string MakeTempCopy(TrackedFile file, VersionEntry version)
     {
-        var dir = Path.Combine(Path.GetTempPath(), "MathcadVCS");
+        var dir = TempDir;
         Directory.CreateDirectory(dir);
         var baseName = Path.GetFileNameWithoutExtension(version.FileName);
         var path = Path.Combine(dir, $"{baseName} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){Path.GetExtension(version.FileName)}");

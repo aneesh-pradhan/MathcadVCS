@@ -226,6 +226,16 @@ public sealed partial class HistoryStore
         }
     }
 
+    /// <summary>Deletes a history and every version in it.</summary>
+    public void Forget(TrackedFile file)
+    {
+        lock (_gate)
+        {
+            try { System.IO.Directory.Delete(file.Directory, recursive: true); }
+            catch (DirectoryNotFoundException) { }
+        }
+    }
+
     public IReadOnlyList<TrackedFile> ListTracked()
     {
         var result = new List<TrackedFile>();

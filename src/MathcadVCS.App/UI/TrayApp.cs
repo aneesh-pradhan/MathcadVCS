@@ -25,6 +25,7 @@ internal sealed class TrayApp : ApplicationContext
     private SettingsForm? _settingsForm;
     private readonly EventWaitHandle _showHistoryRequest = new(false, EventResetMode.AutoReset, Program.ShowHistoryEventName);
     private readonly RegisteredWaitHandle _showHistoryWait;
+    private readonly System.Threading.Timer _tempCleanup;
     private Action? _balloonClick;
 
     public TrayApp()
@@ -99,6 +100,19 @@ internal sealed class TrayApp : ApplicationContext
             }
             catch (Exception ex) { Log.Error("Compressing older versions failed", ex); }
         });
+
+        // Old copies opened from history. First run after a minute, once the poll loop knows which sheets are open.
+        _tempCleanup = new System.Threading.Timer(_ => CleanTempCopies(), null, TimeSpan.FromMinutes(1), TimeSpan.FromHours(6));
+    }
+
+    private void CleanTempCopies()
+    {
+        try
+        {
+            var n = TempCopies.Clean(_restore.TempDir, _store, _service.OpenPaths, DateTime.UtcNow, TempCopies.MaxAge);
+            if (n > 0) Log.Info($"Deleted {n} copies older than {TempCopies.MaxAge.TotalDays:0} days from {_restore.TempDir}");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Error("Cleaning up old copies failed", ex); }
     }
 
     private void Post(Action a) => _ui.Post(_ => a(), null);
@@ -427,6 +441,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         _showHistoryWait.Unregister(null);
         _showHistoryRequest.Dispose();
+        _tempCleanup.Dispose();
         _service.Dispose();
         _history?.Close();
         _settingsForm?.Close();

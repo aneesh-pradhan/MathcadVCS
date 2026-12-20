@@ -50,7 +50,7 @@ public class CompressionTests : IDisposable
         var f = s.Track(Path.Combine(_root, "work", "lab1.xmcd"));
         var bytes = Fixtures.Bytes(BigWorksheet("a"));
         var e = s.Add(f, bytes, VersionKind.UserSave, _validator.ValidateBytes(bytes, ".xmcd"))!;
-        var restore = new RestoreService(s, _validator);
+        var restore = new RestoreService(s, _validator, Path.Combine(_root, "temp"));
 
         restore.RestoreToOriginal(f, e);
         Assert.Equal(bytes, File.ReadAllBytes(f.SourcePath));
