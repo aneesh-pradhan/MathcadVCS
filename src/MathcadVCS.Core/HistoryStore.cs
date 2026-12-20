@@ -61,6 +61,10 @@ public sealed class TrackedFile
     /// <summary>Full path of the original worksheet, or "Untitled:N" for never-saved sheets.</summary>
     public required string SourcePath { get; init; }
     public required string Directory { get; init; }
+    /// <summary>Paths this history was kept under before the sheet was renamed or moved, oldest first.</summary>
+    public IReadOnlyList<string> PreviousPaths { get; init; } = [];
+    /// <summary>The sheet this one started as a copy of (same Mathcad document, the original still exists), if any.</summary>
+    public string? CopiedFrom { get; init; }
     public string DisplayName => Path.GetFileName(SourcePath) is { Length: > 0 } n ? n : SourcePath;
 }
 
@@ -106,18 +110,120 @@ public sealed partial class HistoryStore
         return $"{name}_{hash}";
     }
 
-    public TrackedFile Track(string sourcePath)
+    public TrackedFile Track(string sourcePath) => TrackUnder(KeyFor(sourcePath), sourcePath);
+
+    /// <summary>
+    /// History for a sheet that was never saved, named like "Untitled:1". Mathcad reuses those names, so each sheet
+    /// gets its own history, told apart by when it was first seen.
+    /// </summary>
+    public TrackedFile TrackUntitled(string name, DateTimeOffset firstSeen) =>
+        TrackUnder(KeyFor($"{name}|{firstSeen.UtcTicks}"), name);
+
+    private TrackedFile TrackUnder(string key, string sourcePath, string? copiedFrom = null)
     {
-        var key = KeyFor(sourcePath);
         var dir = Path.Combine(Root, key);
         lock (_gate)
         {
             System.IO.Directory.CreateDirectory(Path.Combine(dir, "versions"));
-            var meta = Path.Combine(dir, "source.json");
-            if (!File.Exists(meta))
-                File.WriteAllText(meta, JsonSerializer.Serialize(new SourceMeta(sourcePath), Json));
+            if (ReadMeta(dir) is { } existing) return ToTracked(dir, existing);
+            var meta = new SourceMeta(sourcePath) { CopiedFrom = copiedFrom };
+            WriteMeta(dir, meta);
+            return ToTracked(dir, meta);
         }
-        return new TrackedFile { Key = key, SourcePath = sourcePath, Directory = dir };
+    }
+
+    /// <summary>
+    /// History for a sheet that has just been opened, following it if it was renamed or moved.
+    /// If no history is kept under <paramref name="sourcePath"/> yet, the file is compared with the other histories:
+    /// one whose sheet carries the same Mathcad document ID, whose file no longer exists, and that already holds this
+    /// exact content was renamed or moved here; it moves to the new path with everything in it. If the other sheet
+    /// still exists, this one is a copy of it (say, one made in Explorer to start the next assignment): it
+    /// gets its own history, which records where it came from.
+    /// </summary>
+    /// <param name="inUse">Paths of sheets open right now; their histories are never moved.</param>
+    /// <returns>The history, and the path it was kept under before if it was just moved.</returns>
+    public (TrackedFile File, string? MovedFrom) TrackOpened(string sourcePath, IEnumerable<string>? inUse = null)
+    {
+        var key = KeyFor(sourcePath);
+        var dir = Path.Combine(Root, key);
+        if (RestoreService.IsUntitled(sourcePath) || (ReadMeta(dir) is not null && HasVersions(dir))) return (Track(sourcePath), null);
+
+        byte[] bytes;
+        try { bytes = WorksheetValidator.ReadShared(sourcePath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (Track(sourcePath), null); }
+        var id = DocumentId(bytes, Path.GetExtension(sourcePath));
+        var hash = ContentHash(bytes);
+        var busy = new HashSet<string>(inUse ?? [], StringComparer.OrdinalIgnoreCase) { sourcePath };
+
+        lock (_gate)
+        {
+            var candidates = ListTracked()
+                .Where(f => !RestoreService.IsUntitled(f.SourcePath) && !busy.Contains(f.SourcePath))
+                .Select(f => (File: f, Versions: ListVersions(f)))
+                // A history of Mathcad's own autosave copies is not a sheet's history.
+                .Where(c => c.Versions.Any(v => v.Kind != VersionKind.MathcadAutosave))
+                .ToList();
+
+            var moved = candidates
+                .Where(c => !File.Exists(c.File.SourcePath) && c.Versions.Any(v => v.ContentHash == hash) && DocumentIdOf(c.File) == id)
+                .OrderByDescending(c => c.Versions[0].Time)
+                .Select(c => c.File)
+                .FirstOrDefault();
+            if (moved is not null && Relink(moved, sourcePath) is { } relinked) return (relinked, moved.SourcePath);
+
+            var original = id is null ? null : candidates
+                .Where(c => File.Exists(c.File.SourcePath) && DocumentIdOf(c.File) == id)
+                .OrderByDescending(c => c.Versions[0].Time)
+                .Select(c => c.File.SourcePath)
+                .FirstOrDefault();
+            return (TrackUnder(key, sourcePath, original), null);
+        }
+    }
+
+    /// <summary>Moves a history to a new path: renames its folder and records the old path.</summary>
+    private TrackedFile? Relink(TrackedFile file, string newPath)
+    {
+        var meta = ReadMeta(file.Directory) ?? new SourceMeta(file.SourcePath);
+        var newDir = Path.Combine(Root, KeyFor(newPath));
+        try
+        {
+            // An empty history may already be there from an earlier look at this path.
+            if (System.IO.Directory.Exists(newDir)) System.IO.Directory.Delete(newDir, recursive: true);
+            System.IO.Directory.Move(file.Directory, newDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        var updated = meta with { SourcePath = newPath, PreviousPaths = (meta.PreviousPaths ?? []).Append(file.SourcePath).ToList() };
+        WriteMeta(newDir, updated);
+        return ToTracked(newDir, updated);
+    }
+
+    /// <summary>
+    /// Moves every version of <paramref name="from"/> into <paramref name="to"/> and removes the emptied history.
+    /// Used when a sheet is saved for the first time: its snapshots from before it had a name join its new history.
+    /// </summary>
+    /// <returns>Number of versions moved.</returns>
+    public int MoveVersions(TrackedFile from, TrackedFile to)
+    {
+        lock (_gate)
+        {
+            var moving = ListVersions(from);
+            var target = ListVersions(to).ToList();
+            var taken = target.Select(e => e.Id).ToHashSet();
+            var moved = 0;
+            foreach (var e in moving)
+            {
+                var entry = e;
+                if (taken.Contains(entry.Id)) entry = entry with { Id = entry.Id + "-moved" };
+                File.Move(VersionPath(from, e), VersionPath(to, entry), overwrite: true);
+                target.Add(entry);
+                taken.Add(entry.Id);
+                moved++;
+            }
+            RewriteIndex(to, target);
+            try { System.IO.Directory.Delete(from.Directory, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RewriteIndex(from, []); }
+            return moved;
+        }
     }
 
     public IReadOnlyList<TrackedFile> ListTracked()
@@ -125,16 +231,70 @@ public sealed partial class HistoryStore
         var result = new List<TrackedFile>();
         foreach (var dir in System.IO.Directory.EnumerateDirectories(Root))
         {
-            var meta = Path.Combine(dir, "source.json");
-            if (!File.Exists(meta)) continue;
-            try
-            {
-                var m = JsonSerializer.Deserialize<SourceMeta>(File.ReadAllText(meta), Json);
-                if (m is not null) result.Add(new TrackedFile { Key = Path.GetFileName(dir), SourcePath = m.SourcePath, Directory = dir });
-            }
-            catch (JsonException) { /* skip damaged metadata */ }
+            if (ReadMeta(dir) is { } m) result.Add(ToTracked(dir, m));
         }
         return result.OrderBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static TrackedFile ToTracked(string dir, SourceMeta m) => new()
+    {
+        Key = Path.GetFileName(dir),
+        SourcePath = m.SourcePath,
+        Directory = dir,
+        PreviousPaths = m.PreviousPaths ?? [],
+        CopiedFrom = m.CopiedFrom,
+    };
+
+    private static SourceMeta? ReadMeta(string dir)
+    {
+        var meta = Path.Combine(dir, "source.json");
+        if (!File.Exists(meta)) return null;
+        try { return JsonSerializer.Deserialize<SourceMeta>(File.ReadAllText(meta), Json); }
+        catch (JsonException) { return null; } // damaged metadata
+    }
+
+    private static void WriteMeta(string dir, SourceMeta meta)
+    {
+        var path = Path.Combine(dir, "source.json");
+        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(meta, Json));
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+
+    private static bool HasVersions(string dir)
+    {
+        var index = Path.Combine(dir, "index.jsonl");
+        return File.Exists(index) && new FileInfo(index).Length > 0;
+    }
+
+    /// <summary>
+    /// The Mathcad document ID of the sheet a history keeps, from the newest version read from the file itself.
+    /// Mathcad keeps the ID on every save and in copies made in Explorer, but a copy it writes through automation
+    /// (how snapshots are taken) gets a fresh one, so snapshots don't count. Remembered in source.json against the
+    /// version it came from.
+    /// </summary>
+    private string? DocumentIdOf(TrackedFile file)
+    {
+        var latest = ListVersions(file).FirstOrDefault(v => v.Kind is VersionKind.UserSave or VersionKind.Baseline or VersionKind.PreRestore);
+        if (latest is null) return null;
+        var meta = ReadMeta(file.Directory) ?? new SourceMeta(file.SourcePath);
+        if (meta.DocumentIdFrom == latest.Id) return meta.DocumentId;
+        string? id;
+        try { id = DocumentId(ReadVersion(file, latest), Path.GetExtension(latest.FileName)); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
+        WriteMeta(file.Directory, meta with { DocumentId = id, DocumentIdFrom = latest.Id });
+        return id;
+    }
+
+    /// <summary>
+    /// The sheet's Mathcad document ID (&lt;identityInfo&gt;&lt;documentID&gt;), upper case, or null if it has none.
+    /// Older sheets carry an all-zero ID, which says nothing about which document they are, so that counts as none.
+    /// </summary>
+    public static string? DocumentId(byte[] bytes, string extension)
+    {
+        var xml = WorksheetValidator.ReadWorksheetXml(bytes, extension);
+        if (xml is null || DocumentIdElement().Match(xml) is not { Success: true } m) return null;
+        var id = m.Groups[1].Value.Trim().ToUpperInvariant();
+        return id.Length == 0 || id.All(c => c is '0' or '-') ? null : id;
     }
 
     public IReadOnlyList<VersionEntry> ListVersions(TrackedFile file)
@@ -374,7 +534,17 @@ public sealed partial class HistoryStore
         return Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
 
-    private sealed record SourceMeta(string SourcePath);
+    private sealed record SourceMeta(string SourcePath)
+    {
+        public List<string>? PreviousPaths { get; init; }
+        public string? CopiedFrom { get; init; }
+        public string? DocumentId { get; init; }
+        /// <summary>Id of the version <see cref="DocumentId"/> was read from.</summary>
+        public string? DocumentIdFrom { get; init; }
+    }
+
+    [GeneratedRegex(@"<identityInfo>.*?<documentID>([^<]*)</documentID>", RegexOptions.Singleline)]
+    private static partial Regex DocumentIdElement();
 
     [GeneratedRegex(@"[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeChars();

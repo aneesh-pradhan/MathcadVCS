@@ -140,7 +140,10 @@ internal sealed class HistoryForm : Form
         {
             var versions = _store.ListVersions(f);
             var pinned = versions.Count(v => v.Pinned);
-            _files.Items.Add(new FileItem(f, $"{f.DisplayName}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})"));
+            // Mathcad reuses "Untitled:1" and so on; each unsaved sheet has its own history, told apart by date.
+            var name = RestoreService.IsUntitled(f.SourcePath) && versions.Count > 0
+                ? $"{f.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : f.DisplayName;
+            _files.Items.Add(new FileItem(f, $"{name}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})"));
         }
         _files.EndUpdate();
         var idx = _files.Items.Cast<FileItem>().ToList().FindIndex(i => i.File.Key == keep);
@@ -164,7 +167,9 @@ internal sealed class HistoryForm : Form
         var file = CurrentFile;
         if (file is not null)
         {
-            _path.Text = file.SourcePath;
+            _path.Text = file.SourcePath +
+                         (file.PreviousPaths.Count > 0 ? $"   (previously {string.Join(", ", file.PreviousPaths.Reverse())})" : "") +
+                         (file.CopiedFrom is not null ? $"   (started as a copy of {file.CopiedFrom})" : "");
             var all = _store.ListVersions(file);
             foreach (var v in all.Where(v => !_onlyMarked.Checked || v.Pinned || v.Label is not null))
             {

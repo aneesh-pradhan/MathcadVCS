@@ -32,6 +32,10 @@ your work.
 - **Recovers work after a close.** Because Mathcad clears its own "unsaved changes" flag when a copy is saved (see
   below), MathcadVCS watches for a sheet being closed while its newest edits exist only in a snapshot, and offers to
   write them back.
+- **History follows the sheet.** Rename or move a worksheet in Explorer and its history moves with it the next time
+  you open it, matched by Mathcad's document ID and identical content. A copy (say, hw3 copied to start hw4) gets its
+  own history, marked as a copy of the original. Snapshots of a sheet you hadn't saved yet join its history when you
+  first save it.
 - **History window.** Double-click the tray icon (or launch MathcadVCS again) to browse versions per worksheet.
   Selecting a version lists what changed since the previous one, equation by equation:
 

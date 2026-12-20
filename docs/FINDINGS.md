@@ -78,6 +78,17 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
   suspend tests (see "Busy versus hung") it refused every file, so treat a long-running test session's Mathcad as suspect.
 - `<identityInfo>` (revision, versionID, parentVersionID) changes on every save, even with no edits. The history store
   ignores it, along with the digest line, when deciding whether a version is a duplicate.
+- `<identityInfo><documentID>` identifies the document, which lets history follow a renamed or moved sheet
+  (`HistoryStore.TrackOpened`). Checked live:
+  - A real save (`Save()`, Ctrl+S) keeps it, and so does a file copy made in Explorer.
+  - A copy written by automation `SaveAs` gets a fresh ID every time, so snapshots don't carry the sheet's ID; only
+    versions read from the file on disk do. An exception: copies of a never-saved sheet all share its one ID.
+  - Each new sheet from the default template gets its own ID.
+  - Across the 710 shipped sample sheets every ID is unique except the all-zero ID in 11 older sheets, which marks no
+    document.
+  - `parentVersionID` stays all zeros, so it can't be used to chain versions.
+  - Not checked: whether the UI's File › Save As keeps the ID. Either way the result is a new history, marked as a copy
+    if the ID is kept.
 
 ### Busy versus hung
 

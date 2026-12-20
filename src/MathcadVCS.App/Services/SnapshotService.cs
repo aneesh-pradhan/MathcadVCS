@@ -172,7 +172,11 @@ internal sealed class SnapshotService : IDisposable
         }
 
         var gone = _sheets.Keys.Where(k => !open.Any(w => string.Equals(w.Key, k, StringComparison.OrdinalIgnoreCase))).ToList();
-        if (gone.Count > 0) HandleClosed(gone, "closed", renamedTo: newKeys);
+        if (gone.Count > 0)
+        {
+            JoinFirstSaves(gone, newKeys);
+            HandleClosed(gone, "closed", renamedTo: newKeys);
+        }
 
         var dirty = open.Count(w => w.NeedsSave);
         var withErrors = _sheets.Values.Count(s => s.CurrentErrors.Any(IsRealError));
@@ -188,7 +192,15 @@ internal sealed class SnapshotService : IDisposable
         if (!_sheets.TryGetValue(ws.Key, out var st))
         {
             newKeys.Add(ws.Key);
-            st = new SheetState(_store.Track(ws.Key)) { ScanUntil = now + ScanAfterActivity };
+            TrackedFile file;
+            if (ws.IsUntitled) file = _store.TrackUntitled(ws.Key, now);
+            else
+            {
+                (file, var movedFrom) = _store.TrackOpened(ws.FullName, _sheets.Keys);
+                if (movedFrom is not null) Log.Info($"{ws.FullName} was renamed or moved from {movedFrom}; its history follows it");
+                else if (file.CopiedFrom is not null) Log.Info($"{ws.FullName} is a copy of {file.CopiedFrom}");
+            }
+            st = new SheetState(file) { ScanUntil = now + ScanAfterActivity };
             _sheets[ws.Key] = st;
             if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.Baseline);
             Log.Info($"Tracking {ws.Key}");
@@ -541,6 +553,47 @@ internal sealed class SnapshotService : IDisposable
                 break;
         }
         if (_hang.UnresponsiveFor(DateTimeOffset.Now) is { } t) SetStatus($"Mathcad is not responding (for {(int)t.TotalSeconds}s)");
+    }
+
+    /// <summary>
+    /// An untitled sheet that vanished in the same poll a named one appeared, whose file was written just now, was
+    /// most likely saved under that name: its snapshots join the named sheet's history. Snapshots of an untitled sheet
+    /// carry the document ID its first save will have (checked live), so with several sheets of each they are paired
+    /// by ID; a lone pair is joined unless their IDs differ.
+    /// </summary>
+    private void JoinFirstSaves(List<string> gone, List<string> newKeys)
+    {
+        var untitled = gone.Where(RestoreService.IsUntitled).ToList();
+        var justSaved = DateTime.UtcNow - TimeSpan.FromSeconds(_settings.PollSeconds + 30);
+        var named = newKeys.Where(k => !RestoreService.IsUntitled(k) && File.GetLastWriteTimeUtc(k) >= justSaved).ToList();
+        if (untitled.Count == 0 || named.Count == 0) return;
+        foreach (var u in untitled)
+        {
+            var from = _sheets[u].File;
+            // Save-free snapshots of an untitled sheet are built on the blank template and carry its ID instead.
+            var fromId = _store.ListVersions(from).FirstOrDefault(v => v.Kind != VersionKind.LiveExtract) is { } v
+                ? DocumentIdOf(from, v) : null;
+            var match = named.Where(n => fromId is not null && DocumentIdOnDisk(n) == fromId).ToList();
+            if (match.Count == 0 && untitled.Count == 1 && named.Count == 1 &&
+                (fromId is null || DocumentIdOnDisk(named[0]) is null)) match = named;
+            if (match.Count != 1) continue;
+            var to = _sheets[match[0]].File;
+            var moved = _store.MoveVersions(from, to);
+            named.Remove(match[0]);
+            Log.Info($"{u} was saved as {match[0]}; {moved} version(s) moved into its history");
+        }
+    }
+
+    private string? DocumentIdOf(TrackedFile file, VersionEntry v)
+    {
+        try { return HistoryStore.DocumentId(_store.ReadVersion(file, v), Path.GetExtension(v.FileName)); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { return null; }
+    }
+
+    private static string? DocumentIdOnDisk(string path)
+    {
+        try { return HistoryStore.DocumentId(WorksheetValidator.ReadShared(path), Path.GetExtension(path)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <param name="renamedTo">Sheets that appeared in the same poll. An untitled sheet that vanishes while one appears
