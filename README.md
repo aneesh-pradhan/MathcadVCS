@@ -104,6 +104,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 It publishes a Release build to `%LOCALAPPDATA%\Programs\MathcadVCS`, registers it to start with Windows, and
 starts it. Rerun it after pulling changes to update the installed copy; version history is kept.
 
+To uninstall, use *Settings > Apps > Installed apps* in Windows, or run `.\scripts\uninstall.ps1` the same way. It
+removes the program, its start-with-Windows entry and its entry in the apps list, and asks whether to keep your version
+history and settings (the default) or delete them permanently. A history folder you chose elsewhere in *Settings…*
+is never deleted, nor are copies opened from history (`%TEMP%\MathcadVCS`). `-Quiet` asks nothing and keeps the history;
+`-Quiet -DeleteHistory` deletes it.
+
 ## Where things are stored
 
 | What | Where |
