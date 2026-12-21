@@ -75,14 +75,14 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         var pathInRepo = Path.GetRelativePath(top, Path.Combine(repo, fileName)).Replace('\\', '/');
         var fullPath = Path.Combine(top, pathInRepo.Replace('/', Path.DirectorySeparatorChar));
 
-        EnsureAttributes(top);
-
         var exported = ExportedVersions(top, file.Key);
         var all = store.ListVersions(file).OrderBy(v => v.Time).ToList();
         var lastExportedTime = all.Where(v => exported.ContainsKey(v.Id)).Select(v => (DateTimeOffset?)v.Time).Max();
         var previous = all.LastOrDefault(v => exported.ContainsKey(v.Id));
         var todo = all.Where(v => !exported.ContainsKey(v.Id) && (lastExportedTime is null || v.Time > lastExportedTime) &&
                                   Selected(v, options.Selection)).ToList();
+
+        EnsureAttributes(top, todo.FirstOrDefault(v => v.IsGood)?.Time);
 
         int committed = 0, unchanged = 0, unreadable = 0;
         foreach (var v in todo)
@@ -104,9 +104,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
             File.WriteAllText(msgFile, message, new UTF8Encoding(false));
             try
             {
-                var date = v.Time.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
-                Run(top, ["commit", "-q", "-F", msgFile, "--", pathInRepo],
-                    new Dictionary<string, string> { ["GIT_AUTHOR_DATE"] = date, ["GIT_COMMITTER_DATE"] = date });
+                Run(top, ["commit", "-q", "-F", msgFile, "--", pathInRepo], CommitDates(v.Time));
             }
             finally { File.Delete(msgFile); }
             committed++;
@@ -209,9 +207,10 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
 
     /// <summary>
     /// Mathcad files must reach the repository byte for byte (their MD5 digest covers the line endings), so they are
-    /// marked -text to stop line-ending conversion, while still diffing as text.
+    /// marked -text to stop line-ending conversion, while still diffing as text. The commit takes the date of the first version
+    /// exported after it, so the history stays in date order.
     /// </summary>
-    private void EnsureAttributes(string top)
+    private void EnsureAttributes(string top, DateTimeOffset? date)
     {
         var path = Path.Combine(top, ".gitattributes");
         var existing = File.Exists(path) ? File.ReadAllText(path) : "";
@@ -221,7 +220,14 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
                   "*.xmcd -text diff\n*.xmct -text diff\n*.xmcdz binary\n*.mcd binary\n";
         File.AppendAllText(path, add);
         Run(top, ["add", "--", ".gitattributes"]);
-        Run(top, ["commit", "-q", "-m", "Add .gitattributes for Mathcad worksheets", "--", ".gitattributes"]);
+        Run(top, ["commit", "-q", "-m", "Add .gitattributes for Mathcad worksheets", "--", ".gitattributes"],
+            date is { } d ? CommitDates(d) : null);
+    }
+
+    private static Dictionary<string, string> CommitDates(DateTimeOffset time)
+    {
+        var date = time.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
+        return new() { ["GIT_AUTHOR_DATE"] = date, ["GIT_COMMITTER_DATE"] = date };
     }
 
     private bool IsInsideRepo(string dir) => TryRun(dir, ["rev-parse", "--is-inside-work-tree"])?.Trim() == "true";

@@ -83,6 +83,21 @@ public class GitExportTests : IDisposable
     }
 
     [Fact]
+    public void Gitattributes_commit_is_dated_like_the_first_exported_version()
+    {
+        Add("a", VersionKind.UserSave, 0, corrupt: true); // never exported, so it doesn't set the date
+        Add("b", VersionKind.UserSave, 5);
+        Add("c", VersionKind.UserSave, 10);
+
+        Exporter().Export(_file, new GitExportOptions(Repo));
+
+        Assert.Equal("2026-09-01T14:05:00-07:00|2026-09-01T14:05:00-07:00",
+            Git("log", "--format=%aI|%cI", "--", ".gitattributes").Trim());
+        Assert.Equal(new[] { "Add .gitattributes for Mathcad worksheets", "Save of hw3.xmcd", "Save of hw3.xmcd" },
+            Git("log", "--reverse", "--format=%s").Trim().Split('\n'));
+    }
+
+    [Fact]
     public void Exporting_again_adds_only_newer_versions()
     {
         Add("a", VersionKind.UserSave, 0);
