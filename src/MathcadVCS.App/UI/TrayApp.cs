@@ -180,7 +180,7 @@ internal sealed class TrayApp : ApplicationContext
     private static string FormatSeconds(int secs) =>
         secs < 60 ? $"{secs} s" : secs % 60 == 0 ? $"{secs / 60} min" : $"{secs / 60} min {secs % 60} s";
 
-    private void ShowSettings()
+    private void ShowSettings(IWin32Window? owner = null)
     {
         if (_settingsForm is { IsDisposed: false })
         {
@@ -190,7 +190,7 @@ internal sealed class TrayApp : ApplicationContext
         using var form = _settingsForm = new SettingsForm(_settings, _store, IsStartupEnabled());
         try
         {
-            if (form.ShowDialog() != DialogResult.OK || form.Result is not { } updated) return;
+            if (form.ShowDialog(owner) != DialogResult.OK || form.Result is not { } updated) return;
             ApplySettings(updated, form.StartWithWindows, form.PruneNow);
         }
         finally { _settingsForm = null; }
@@ -217,7 +217,11 @@ internal sealed class TrayApp : ApplicationContext
         {
             Task.Run(() =>
             {
-                try { Log.Info($"Removed {_store.PruneAll()} versions over the new limit of {_settings.MaxVersionsPerFile}"); }
+                try
+                {
+                    Log.Info($"Removed {_store.PruneAll()} versions over the new limit of {_settings.MaxVersionsPerFile}");
+                    Post(() => _history?.Reload()); // drop the removed versions from an open history window
+                }
                 catch (Exception ex) { Log.Error("Applying the new version limit failed", ex); }
             });
         }
@@ -401,7 +405,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (_history is null || _history.IsDisposed)
         {
-            _history = new HistoryForm(_store, _restore, _settings, () => _service.OpenPaths);
+            _history = new HistoryForm(_store, _restore, _settings, () => _service.OpenPaths, ShowSettings);
             _history.FormClosed += (_, _) => _history = null;
         }
         _history.Show();

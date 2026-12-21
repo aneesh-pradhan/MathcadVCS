@@ -35,12 +35,14 @@ internal sealed class HistoryForm : Form
     private readonly Button _labelBtn = new() { Text = "Label…", AutoSize = true };
     private readonly Button _pinBtn = new() { Text = "Pin", AutoSize = true };
     private readonly Button _gitBtn = new() { Text = "Export to Git…", AutoSize = true };
+    private readonly Button _settingsBtn = new() { Text = "Settings…", AutoSize = true };
     private readonly CheckBox _onlyMarked = new() { Text = "Only labeled or pinned", AutoSize = true, Padding = new Padding(8, 5, 0, 0) };
     private readonly ToolStripMenuItem _menuLabel = new("Label…") { ShortcutKeyDisplayString = "F2" };
     private readonly ToolStripMenuItem _menuPin = new("Pin");
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
-    public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths)
+    public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths,
+        Action<IWin32Window> showSettings)
     {
         _store = store;
         _restore = restore;
@@ -63,7 +65,7 @@ internal sealed class HistoryForm : Form
 
         // Wraps onto a second row when the window is too narrow for every button (the default size is).
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = true };
-        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _onlyMarked]);
+        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _settingsBtn, _onlyMarked]);
 
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([
@@ -122,6 +124,7 @@ internal sealed class HistoryForm : Form
         _menuPin.Click += (_, _) => TogglePin();
         _onlyMarked.CheckedChanged += (_, _) => LoadVersions();
         _gitBtn.Click += (_, _) => ExportToGit();
+        _settingsBtn.Click += (_, _) => showSettings(this);
         _versions.KeyDown += (_, e) => { if (e.KeyCode == Keys.F2) { EditLabel(); e.Handled = true; } };
         UpdateSelection();
     }

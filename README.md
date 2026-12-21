@@ -63,8 +63,8 @@ your work.
   versions, and it can push to the repository's remote (e.g. a private GitHub repo) afterwards. It uses your own
   `git` and its settings (name, email, commit signing), commits only the worksheet and a `.gitattributes` entry that
   keeps `.xmcd` bytes exact, and needs Git for Windows on PATH.
-- **Settings window.** *Settings…* in the tray menu sets the snapshot interval, how often Mathcad is checked, the
-  snapshot method, equation-error warnings, how many versions to keep, the history folder, Mathcad's install and
+- **Settings window.** *Settings…* in the tray menu or the history window sets the snapshot interval, how often
+  Mathcad is checked, the snapshot method, equation-error warnings, how many versions to keep, the history folder, Mathcad's install and
   autosave folders, and starting with Windows. Changes apply at once, except a new history or Mathcad folder, which
   takes a restart (offered on OK). Lowering the version limit says how many old automatic snapshots it would remove,
   and asks whether to remove them now or as each worksheet next changes.
