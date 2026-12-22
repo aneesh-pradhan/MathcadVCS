@@ -1,15 +1,15 @@
 # Scope: a Microsoft Store release on WinUI 3
 
-Draft, 2026-12-21. Nothing here is built yet. Store rules are from policy version 7.20 (effective October 22, 2026).
+Draft, 2026-12-21. The packaging test (phase 0) is done; nothing else is built yet. Store rules are from policy version 7.20 (effective October 22, 2026).
 
 ## Summary
 
-- **It looks feasible, and signing can be free.** An individual developer account costs nothing, and Microsoft signs MSIX
+- **It is technically feasible, and signing can be free.** An individual developer account costs nothing, and Microsoft signs MSIX
   packages itself after certification. No certificate is needed, and users get no SmartScreen warning.
 - **Free signing depends on MSIX, not on WinUI 3.** The current WinForms app could go to the Store the same way. WinUI 3 is
   what makes it look and behave like a Windows 11 app.
-- **Test packaging before rewriting any UI.** By default, files an MSIX app creates in AppData can't be seen by other
-  programs. Mathcad writes our snapshots into a folder we create there, so that would probably break them.
+- **The packaged app works with Mathcad once its data is outside AppData.** With the default folder every full-copy snapshot
+  failed, because Mathcad can't see folders an MSIX app creates there. See [Packaging test](#packaging-test).
 - **The name is the largest non-technical risk.** "Mathcad" is PTC's product name.
 
 ## Accounts and signing
@@ -41,7 +41,7 @@ It asks for a government ID and a selfie, so only the account owner can do it.
 | Today | In the package |
 |---|---|
 | History, settings and snapshots in `%LOCALAPPDATA%\MathcadVCS` | A folder outside AppData, such as `%USERPROFILE%\<app name>`. Mathcad can write there, and the history survives an uninstall. |
-| Copies opened from history in `%TEMP%\MathcadVCS` | The same new folder, because Mathcad and the browser must be able to read them |
+| Copies opened from history in `%TEMP%\MathcadVCS` | No change: `%TEMP%` was not redirected in the test |
 | `HKCU\…\Run` entry | A startup task in the manifest, which the user can also switch off in Windows Settings |
 | `install.ps1`, `uninstall.ps1` | Not needed in the Store version |
 | Needs the .NET Desktop Runtime | .NET is included in the package |
@@ -52,6 +52,24 @@ PC games and not for other uses. Relying on it risks rejection.
 Current users need a one-time move of their history to the new folder. It should copy, check every version, and only then offer
 to delete the old folder. The two editions must never record at the same time; the existing single-instance check can cover that
 if both keep the same names.
+
+### Packaging test
+
+The current app, built from `1842d1a` with separate test folders, was put in an MSIX (55 MB with .NET included), registered in
+developer mode on Windows 11 build 26300, and used with throwaway sheets in Mathcad 15 (14.1.5.594).
+
+| Check | Data in AppData (today's default) | Data in the user folder |
+|---|---|---|
+| Find the running Mathcad, read equations and errors, mark a sheet as unsaved | Works | Works |
+| Full-copy snapshot | **Fails**: "Unable to write to …". The app takes a save-free snapshot instead and shows no warning. | Works |
+| Save-free snapshot | Works | Works |
+| Mathcad opens a copy | **Fails**: "contains an invalid path", and Mathcad waits on that message | Works, also from `%TEMP%` |
+| Notice a crash and reopen the sheet with its unsaved equations | Not tested | Works; the reopened Mathcad runs outside the package |
+| Export to Git | Not tested | Works |
+| After uninstalling | **The data is deleted** | The folder stays |
+
+The startup task could be turned on and off from the app. Not covered: a signed package installed from the Store, signing in to
+Windows with the startup task on, a Store update while the app runs, and ARM64.
 
 ### WinUI 3
 
@@ -73,9 +91,7 @@ Requiring Windows 11 (build 22000) keeps this simple but drops Windows 10 users.
 
 Each phase ends in something that can be checked before going on.
 
-0. **Packaging test.** Wrap the current app in an MSIX, install it locally and use throwaway sheets. Check: finding a running
-   Mathcad, full-copy and save-free snapshots, Mathcad opening a copy, crash detection, starting with Windows, and Git export.
-   *If Mathcad can't be reached from the package, stop here.*
+0. **Packaging test.** Done on 2026-12-21; see [the results](#packaging-test).
 1. **Name, account and listing basics.** Choose the name, register the account, reserve the name, publish the privacy policy.
 2. **New data folder and migration.** In Core, with unit tests. This also helps the current edition.
 3. **WinUI 3 app.** Start with the tray icon and history window, then settings, labels, Git export and notifications. Keep the
@@ -94,7 +110,7 @@ Each phase ends in something that can be checked before going on.
 
 ## Not verified
 
-- Whether a packaged app can reach Mathcad's COM server, and whether `%TEMP%` is redirected too. Phase 0 tests both.
+- The points listed as not covered under [Packaging test](#packaging-test).
 - Whether certification accepts an app that depends on Mathcad 15. The policy allows it if disclosed; the decision is the
   reviewers'.
 - The trademark points are a reading of the Store's policy, not legal advice.
