@@ -42,7 +42,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
     public static bool IsGitAvailable(string gitExe = "git")
     {
         try { return new GitExporter(null!, gitExe).Run(Path.GetTempPath(), ["--version"]).StartsWith("git version", StringComparison.Ordinal); }
-        catch (Exception ex) when (ex is GitException or System.ComponentModel.Win32Exception) { return false; }
+        catch (GitException) { return false; }
     }
 
     /// <summary>The remote a push would go to ("origin" if present), as "name (url)", or null if the repo has none.</summary>
@@ -111,6 +111,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
             previous = v;
         }
 
+        cancel.ThrowIfCancellationRequested();
         // Tag labeled versions (including ones exported earlier and labeled since).
         var tagged = 0;
         var commits = ExportedVersions(top, file.Key);
@@ -126,6 +127,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         string? pushedTo = null;
         if (options.Push)
         {
+            cancel.ThrowIfCancellationRequested();
             var remote = PickRemote(top) ?? throw new GitException("This repository has no remote to push to. Add one with \"git remote add origin <url>\".");
             progress?.Report($"Pushing to {remote}…");
             var hasUpstream = TryRun(top, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) is not null;
@@ -284,7 +286,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         if (environment is not null) foreach (var (k, v) in environment) psi.Environment[k] = v;
         if (env is not null) foreach (var (k, v) in env) psi.Environment[k] = v;
 
-        using var p = Process.Start(psi) ?? throw new GitException("Could not start git.");
+        using var p = Start(psi);
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
         if (!p.WaitForExit(timeout ?? TimeSpan.FromSeconds(60)))
@@ -299,5 +301,11 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
             throw new GitException($"git {string.Join(' ', args.Take(2))} failed: {(err.Length > 0 ? err : $"exit code {p.ExitCode}")}");
         }
         return stdout.Result;
+    }
+
+    private static Process Start(ProcessStartInfo psi)
+    {
+        try { return Process.Start(psi) ?? throw new GitException("Could not start git."); }
+        catch (System.ComponentModel.Win32Exception ex) { throw new GitException($"Git could not be started. Is Git for Windows installed? ({ex.Message})"); }
     }
 }

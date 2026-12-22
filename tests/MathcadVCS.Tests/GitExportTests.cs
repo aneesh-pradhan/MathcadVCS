@@ -171,4 +171,37 @@ public class GitExportTests : IDisposable
         Assert.True(GitExporter.IsGitAvailable());
         Assert.False(GitExporter.IsGitAvailable(Path.Combine(_root, "no-such-git.exe")));
     }
+
+    private sealed class Now(Action<string> report) : IProgress<string>
+    {
+        public void Report(string value) => report(value);
+    }
+
+    [Fact]
+    public void Stopping_during_the_last_commit_keeps_it_but_does_not_push()
+    {
+        var remote = Path.Combine(_root, "remote.git");
+        Directory.CreateDirectory(remote);
+        Directory.CreateDirectory(Repo);
+        Git("init", "-q");
+        Git("init", "-q", "--bare", remote);
+        Git("remote", "add", "origin", remote);
+        Add("a", VersionKind.UserSave, 0);
+        using var stop = new CancellationTokenSource();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            Exporter().Export(_file, new GitExportOptions(Repo, Push: true), new Now(_ => stop.Cancel()), stop.Token));
+
+        Assert.Equal("1", Git("rev-list", "--count", "HEAD", "--", "hw3.xmcd").Trim());
+        Assert.Equal("", Git("ls-remote", "origin").Trim());
+    }
+
+    [Fact]
+    public void A_missing_git_is_reported_as_such()
+    {
+        Assert.False(GitExporter.IsGitAvailable("no-such-git"));
+        var ex = Assert.Throws<GitException>(() => new GitExporter(_store, "no-such-git").Export(_file, new GitExportOptions(Repo)));
+        Assert.Contains("Git for Windows", ex.Message);
+        Assert.Null(new GitExporter(_store, "no-such-git").DescribeRemote(_root));
+    }
 }

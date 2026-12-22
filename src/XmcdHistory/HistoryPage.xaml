@@ -239,6 +239,10 @@
                         <AppBarButton x:Name="RevealButton" Label="Show file" Click="OnReveal">
                             <AppBarButton.Icon><FontIcon Glyph="&#xE838;" /></AppBarButton.Icon>
                         </AppBarButton>
+                        <AppBarSeparator />
+                        <AppBarButton x:Name="GitButton" Label="Export to Git…" Click="OnExportToGit" ToolTipService.ToolTip="Turn this worksheet's history into commits in a Git repository">
+                            <AppBarButton.Icon><FontIcon Glyph="&#xEDE1;" /></AppBarButton.Icon>
+                        </AppBarButton>
                     </CommandBar.SecondaryCommands>
                 </CommandBar>
                 <ScrollViewer x:Name="DetailScroll" Grid.Row="1">

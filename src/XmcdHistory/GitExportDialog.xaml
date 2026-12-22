@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="XmcdHistory.GitExportDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    PrimaryButtonText="Export"
+    CloseButtonText="Close"
+    DefaultButton="Primary"
+    PrimaryButtonClick="OnExport"
+    Closing="OnClosing">
+    <ScrollViewer>
+        <StackPanel Spacing="16" Width="480">
+            <TextBlock TextWrapping="Wrap"
+                       Text="Each version becomes a commit of the worksheet, dated when it was made, with the equations that changed in the message. Labeled versions get a tag. Exporting again adds only newer versions." />
+            <StackPanel Spacing="4">
+                <TextBlock Text="Repository folder" />
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="Folder" TextChanged="OnFolderChanged" AutomationProperties.Name="Repository folder" />
+                    <Button x:Name="Browse" Grid.Column="1" Content="Browse…" Click="OnBrowse" AutomationProperties.Name="Browse for the repository folder" />
+                </Grid>
+                <TextBlock Style="{StaticResource SecondaryText}" TextWrapping="Wrap"
+                           Text="Created if needed. In an existing repository, only the worksheet and a .gitattributes entry are committed." />
+            </StackPanel>
+            <!-- In the order of the ExportSelection values. -->
+            <RadioButtons x:Name="Selection" Header="Versions to export">
+                <RadioButton>
+                    <TextBlock Text="Your saves, the file as first opened, manual snapshots, and labeled or pinned versions" TextWrapping="Wrap" />
+                </RadioButton>
+                <RadioButton>
+                    <TextBlock Text="Every version, automatic snapshots included" TextWrapping="Wrap" />
+                </RadioButton>
+            </RadioButtons>
+            <StackPanel>
+                <CheckBox x:Name="Push" IsEnabled="False" Content="Push to the repository's remote afterwards" />
+                <TextBlock x:Name="Remote" Style="{StaticResource SecondaryText}" Margin="28,0,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <ProgressBar x:Name="Busy" IsIndeterminate="True" Visibility="Collapsed" />
+            <InfoBar x:Name="Status" IsClosable="False">
+                <InfoBar.ActionButton>
+                    <Button x:Name="OpenFolder" Content="Open folder" Click="OnOpenFolder" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

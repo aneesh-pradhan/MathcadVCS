@@ -131,6 +131,7 @@ public sealed partial class HistoryPage : Page
         ViewButton.Label = sel.Count == 2 ? "Compare" : "View";
         ToolTipService.SetToolTip(ViewButton, sel.Count == 2 ? "Show both versions side by side in your browser" : "Show this version in your browser, without Mathcad");
         PinButton.Label = sel is [{ Pinned: true }] ? "Unpin" : "Pin";
+        GitButton.IsEnabled = file is not null;
         UpdateFolderButtons();
 
         Changes.ItemsSource = null;
@@ -382,6 +383,12 @@ public sealed partial class HistoryPage : Page
         return updated.Label != v.Label ? updated.Label is null ? "Label removed." : $"Labeled \"{updated.Label}\"{(updated.Pinned ? " and pinned" : "")}."
             : updated.Pinned ? "Pinned: this version is kept forever." : "Not pinned: cleanup may remove this version if it is an automatic one.";
     }
+
+    private async void OnExportToGit(object sender, RoutedEventArgs e) => await Try(async () =>
+    {
+        if (CurrentFile is { } file) await new GitExportDialog(_store, _settings, file, _window) { XamlRoot = XamlRoot, RequestedTheme = ActualTheme }.ShowAsync();
+        return null;
+    });
 
     private void OnPictureClick(object sender, RoutedEventArgs e)
     {
