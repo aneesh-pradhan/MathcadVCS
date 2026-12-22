@@ -137,13 +137,11 @@ public class Plot3DTests
         Assert.Null(Plot3DReader.TryRead(Plot3DReader.Contents("not a plot"u8.ToArray())));
     }
 
-    [Fact]
+    [MathcadFact]
     public void Every_3D_plot_in_the_sheets_Mathcad_ships_is_read()
     {
-        const string Dir = @"C:\Program Files (x86)\Mathcad\Mathcad 15";
-        if (!Directory.Exists(Dir)) return; // needs a local Mathcad 15 install
         var read = 0;
-        foreach (var path in Directory.EnumerateFiles(Dir, "*.xmcd", SearchOption.AllDirectories))
+        foreach (var path in Directory.EnumerateFiles(Fixtures.MathcadDir, "*.xmcd", SearchOption.AllDirectories))
         {
             var xml = WorksheetValidator.ReadWorksheetXml(File.ReadAllBytes(path), ".xmcd");
             if (xml is null || !Regex.IsMatch(xml, "<component [^>]*(013500e0|62e334b8)", RegexOptions.IgnoreCase) || !xml.Contains("schemas.mathsoft.com/worksheet30\"")) continue;

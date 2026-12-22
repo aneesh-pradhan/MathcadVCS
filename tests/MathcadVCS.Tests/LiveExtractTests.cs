@@ -6,7 +6,6 @@ namespace MathcadVCS.Tests;
 public class LiveExtractTests
 {
     private static readonly XNamespace Ws = "http://schemas.mathsoft.com/worksheet30";
-    private static readonly string NormalTemplate = Path.Combine(Path.GetDirectoryName(Fixtures.MathcadSchemaDir)!, "template", "EN", "Normal.xmct");
 
     // Expressions exactly as Mathcad 15's IMathInterface.XML returned them in live testing.
     private const string BadDefine =
@@ -16,7 +15,7 @@ public class LiveExtractTests
         "<ml:define xmlns:ml=\"http://schemas.mathsoft.com/math30\"><ml:id xml:space=\"preserve\">saved</ml:id><ml:real>2</ml:real></ml:define>";
     private const string HelloId = "<ml:id xml:space=\"preserve\" xmlns:ml=\"http://schemas.mathsoft.com/math30\">hello</ml:id>";
 
-    private static string Template() => File.ReadAllText(NormalTemplate);
+    private static string Template() => Fixtures.BlankWorksheet();
 
     /// <summary>The blank template with the given region XML inserted, plus a binaryContent section.</summary>
     private static string BaseWith(string regionsXml, string binaryItems = "")

@@ -196,11 +196,10 @@ public class PlotTests
         }
     }
 
-    [Fact]
+    [MathcadFact]
     public void Every_plot_in_the_sheets_Mathcad_ships_is_read()
     {
-        var folder = @"C:\Program Files (x86)\Mathcad\Mathcad 15\Resource Center\EN\qsheet";
-        if (!Directory.Exists(folder)) return; // needs a local Mathcad 15 install
+        var folder = Path.Combine(Fixtures.MathcadDir, @"Resource Center\EN\qsheet");
         var plots = 0;
         foreach (var file in Directory.EnumerateFiles(folder, "*.xmcd", SearchOption.AllDirectories))
         {

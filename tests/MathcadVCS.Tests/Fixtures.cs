@@ -1,11 +1,30 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.Tests;
 
+/// <summary>A test that uses files from a local Mathcad 15 install, reported as skipped where there is none.</summary>
+internal sealed class MathcadFactAttribute : FactAttribute
+{
+    public MathcadFactAttribute()
+    {
+        if (!Directory.Exists(Fixtures.MathcadDir)) Skip = "Needs a local Mathcad 15 install.";
+    }
+}
+
 internal static class Fixtures
 {
-    public static readonly string MathcadSchemaDir = @"C:\Program Files (x86)\Mathcad\Mathcad 15\schema";
+    /// <summary>The local Mathcad 15 install. Set MATHCADVCS_TEST_MATHCAD to use another folder, or a missing one to test without.</summary>
+    public static readonly string MathcadDir =
+        Environment.GetEnvironmentVariable("MATHCADVCS_TEST_MATHCAD") is { Length: > 0 } dir ? dir : @"C:\Program Files (x86)\Mathcad\Mathcad 15";
+    public static readonly string MathcadSchemaDir = Path.Combine(MathcadDir, "schema");
+    private static readonly string BlankTemplate = Path.Combine(MathcadDir, "template", "EN", "Normal.xmct");
+
+    /// <summary>Mathcad's blank template, or a minimal blank worksheet where Mathcad isn't installed.</summary>
+    public static string BlankWorksheet() => File.Exists(BlankTemplate)
+        ? File.ReadAllText(BlankTemplate)
+        : WorksheetDigest.Stamp(Regex.Replace(Worksheet(), "<regions>.*</regions>", "<regions></regions>", RegexOptions.Singleline));
 
     /// <summary>A minimal worksheet in Mathcad 15's layout with a correct digest (CRLF, like Mathcad writes).</summary>
     public static string Worksheet(string variable = "x", string revision = "1", string versionId = "C3F2FBDF-E99D-4883-989E-E70C04242C5A",

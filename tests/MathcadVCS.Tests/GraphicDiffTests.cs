@@ -313,12 +313,11 @@ public class GraphicDiffTests
         Assert.Equal((0, 0), WorksheetDiff.ImageSize(null));
     }
 
-    private const string ShippedSheet = @"C:\Program Files (x86)\Mathcad\Mathcad 15\Resource Center\EN\qsheet\Applications\dampharm.xmcd";
+    private static readonly string ShippedSheet = Path.Combine(Fixtures.MathcadDir, @"Resource Center\EN\qsheet\Applications\dampharm.xmcd");
 
-    [Fact]
+    [MathcadFact]
     public void Real_Mathcad_sheet_renumbered_is_unchanged_and_one_edited_plot_is_found()
     {
-        if (!File.Exists(ShippedSheet)) return; // needs a local Mathcad 15 install
         var xml = WorksheetValidator.ReadWorksheetXml(File.ReadAllBytes(ShippedSheet), ".xmcd")!;
         var regions = WorksheetDiff.ReadRegions(xml);
         var plots = regions.Where(r => r.Kind == "plot").ToList();

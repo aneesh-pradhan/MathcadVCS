@@ -88,13 +88,12 @@ public class ValidatorTests
     public void Non_worksheet_xml_is_unsupported() =>
         Assert.Equal(ValidationStatus.Unsupported, _noSchema.ValidateBytes(Fixtures.Bytes("<?xml version=\"1.0\"?><foo/>"), ".xmcd").Status);
 
-    private static readonly string TemplateDir = Path.Combine(Path.GetDirectoryName(Fixtures.MathcadSchemaDir)!, "template", "EN");
+    private static readonly string TemplateDir = Path.Combine(Fixtures.MathcadDir, "template", "EN");
 
-    [Fact]
+    [MathcadFact]
     public void Schema_catches_invalid_element_when_mathcad_installed()
     {
         var template = Path.Combine(TemplateDir, "Normal.xmct");
-        if (!File.Exists(template)) return; // Mathcad not installed on this machine
         var v = new WorksheetValidator(Fixtures.MathcadSchemaDir);
         Assert.True(v.HasSchema, v.SchemaError);
         var text = File.ReadAllText(template);
@@ -105,10 +104,9 @@ public class ValidatorTests
         Assert.Contains(r.Messages, m => m.Contains("bogus"));
     }
 
-    [Fact]
+    [MathcadFact]
     public void Mathcads_own_templates_are_not_flagged_as_corrupt()
     {
-        if (!Directory.Exists(TemplateDir)) return;
         var v = new WorksheetValidator(Fixtures.MathcadSchemaDir);
         foreach (var f in Directory.EnumerateFiles(TemplateDir, "*.xmct"))
         {

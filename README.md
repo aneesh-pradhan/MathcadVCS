@@ -92,6 +92,10 @@ dotnet test
 .\src\MathcadVCS.App\bin\Debug\net10.0-windows\MathcadVCS.exe
 ```
 
+Every push to `main` and every pull request is also built and tested by GitHub Actions
+(`.github/workflows/tests.yml`). Mathcad isn't installed there, so the tests that use its files are skipped; run
+`dotnet test` on a PC with Mathcad 15 to include them.
+
 A standalone build:
 
 ```powershell
@@ -170,5 +174,5 @@ See [docs/FINDINGS.md](docs/FINDINGS.md) for how Mathcad 15's automation interfa
 src/MathcadVCS.Core   validation, digest, history store, restore (no Windows/COM dependencies; unit-tested)
 src/MathcadVCS.App    tray app: COM bridge to Mathcad, poll loop, history window
 web/index.html        worksheet reader for the browser (demo, with a sample sheet built in)
-tests/                xUnit tests (schema tests use the local Mathcad install when present)
+tests/                xUnit tests (those that need a local Mathcad install are skipped without one)
 ```
