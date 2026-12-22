@@ -38,6 +38,7 @@ public sealed partial class SettingsWindow : Window
             Automatic.Focus(FocusState.Programmatic);
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (!_asking) Close(); });
         };
+        Activated += (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated) FillStartup(); }; // Windows Settings can change it
         Fill();
     }
 
@@ -70,6 +71,7 @@ public sealed partial class SettingsWindow : Window
         DefaultAutosave.IsEnabled = s.MathcadAutosaveDir != defaults.MathcadAutosaveDir;
         NoAutosave.IsEnabled = s.MathcadAutosaveDir.Length > 0;
         _filling = false;
+        FillStartup();
 
         var warnings = s.Warnings();
         FolderWarning.Message = string.Join("\n", warnings);
@@ -79,6 +81,17 @@ public sealed partial class SettingsWindow : Window
         RestartNeeded.Message = $"XmcdHistory has to restart to use the new {string.Join(" and ", waiting)}." +
             (waiting.Contains("history folder") ? $" Versions stored so far stay in {_atStart.ResolvedHistoryDir}." : "");
         RestartNeeded.IsOpen = waiting.Count > 0;
+    }
+
+    private void FillStartup()
+    {
+        var off = Startup.IsOffInWindows;
+        _filling = true;
+        StartWithWindows.IsOn = Startup.IsRegistered && !off;
+        _filling = false;
+        StartupCard.Description = off ? "Turned off in Windows. You can only turn it back on in Windows Settings, under Apps > Startup."
+            : Startup.OtherCopy is { } other ? $"{other} starts when you sign in. Turn this on to start XmcdHistory instead."
+            : "Starts XmcdHistory in the system tray when you sign in.";
     }
 
     /// <summary>Saves and applies a change, or says why that's not possible and leaves the settings as they were.</summary>
@@ -121,6 +134,15 @@ public sealed partial class SettingsWindow : Window
 
     private void OnWarn(object sender, RoutedEventArgs e) =>
         Set($"equation error warnings {(Warn.IsOn ? "on" : "off")}", s => s.WarnOnEquationErrors = Warn.IsOn);
+
+    private void OnStartWithWindows(object sender, RoutedEventArgs e)
+    {
+        if (_filling) return;
+        Message.IsOpen = false;
+        try { Shell.StartWithWindows(StartWithWindows.IsOn); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Fail("Starting with Windows could not be changed", ex); }
+        FillStartup();
+    }
 
     private void OnMethod(object sender, SelectionChangedEventArgs e)
     {
@@ -177,7 +199,7 @@ public sealed partial class SettingsWindow : Window
     private async void OnRestoreDefaults(object sender, RoutedEventArgs e)
     {
         if (_asking || await Ask("Restore the default settings?",
-                "This resets everything in this window, including the folders. No stored versions are moved.", "Restore defaults") != ContentDialogResult.Primary) return;
+                "This resets everything in this window, including the folders, except whether XmcdHistory starts with Windows. No stored versions are moved.", "Restore defaults") != ContentDialogResult.Primary) return;
         var defaults = _settings.Defaults();
         await SetWithLimit(defaults.MaxVersionsPerFile, () => Set("defaults restored", s => s.CopyFrom(defaults)));
     }

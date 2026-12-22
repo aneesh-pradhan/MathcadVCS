@@ -1,15 +1,11 @@
 using System.Diagnostics;
 using MathcadVCS.App.Services;
 using MathcadVCS.Core;
-using Microsoft.Win32;
 
 namespace MathcadVCS.App.UI;
 
 internal sealed class TrayApp : ApplicationContext
 {
-    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "MathcadVCS";
-
     private readonly AppSettings _settings;
     private readonly HistoryStore _store;
     private readonly WorksheetValidator _validator;
@@ -45,7 +41,7 @@ internal sealed class TrayApp : ApplicationContext
 
         _statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
         _pauseItem = new ToolStripMenuItem("Pause auto-snapshots", null, (_, _) => TogglePause()) { Checked = _settings.AutoSnapshotPaused };
-        _startupItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup()) { Checked = IsStartupEnabled() };
+        _startupItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup()) { Checked = Startup.IsRegistered };
         _warnItem = new ToolStripMenuItem("Warn about equation errors", null, (_, _) => ToggleWarnings()) { Checked = _settings.WarnOnEquationErrors };
 
         _intervalMenu = BuildIntervalMenu();
@@ -172,7 +168,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         _pauseItem.Checked = _settings.AutoSnapshotPaused;
         _warnItem.Checked = _settings.WarnOnEquationErrors;
-        _startupItem.Checked = IsStartupEnabled();
+        _startupItem.Checked = Startup.IsRegistered;
         var preset = IntervalPresets.Any(p => p.Seconds == _settings.AutoSnapshotSeconds);
         foreach (ToolStripMenuItem i in _intervalMenu.DropDownItems)
         {
@@ -193,7 +189,7 @@ internal sealed class TrayApp : ApplicationContext
             _settingsForm.Activate();
             return;
         }
-        using var form = _settingsForm = new SettingsForm(_settings, _store, IsStartupEnabled());
+        using var form = _settingsForm = new SettingsForm(_settings, _store, Startup.IsRegistered);
         try
         {
             if (form.ShowDialog(owner) != DialogResult.OK || form.Result is not { } updated) return;
@@ -231,7 +227,7 @@ internal sealed class TrayApp : ApplicationContext
                 catch (Exception ex) { Log.Error("Applying the new version limit failed", ex); }
             });
         }
-        if (startWithWindows != IsStartupEnabled()) ToggleStartup();
+        if (startWithWindows != Startup.IsRegistered) ToggleStartup();
         if (_tray.Icon != _iconAlert) _tray.Icon = _settings.AutoSnapshotPaused ? _iconPaused : _iconOk;
         _service.PollNow(); // picks up a new poll interval, pause state or autosave folder straight away
 
@@ -415,18 +411,10 @@ internal sealed class TrayApp : ApplicationContext
         _service.PollNow();
     }
 
-    private static bool IsStartupEnabled()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-        return key?.GetValue(RunValue) is string;
-    }
-
     private void ToggleStartup()
     {
-        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (IsStartupEnabled()) key.DeleteValue(RunValue, false);
-        else key.SetValue(RunValue, $"\"{Environment.ProcessPath}\"");
-        _startupItem.Checked = IsStartupEnabled();
+        Startup.Register(!Startup.IsRegistered);
+        _startupItem.Checked = Startup.IsRegistered;
     }
 
     private static void OpenFolder(string path) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });

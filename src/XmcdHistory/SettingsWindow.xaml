@@ -139,6 +139,11 @@
                     </StackPanel>
                 </local:SettingCard>
 
+                <TextBlock Text="Windows" Style="{StaticResource SectionTitle}" />
+                <local:SettingCard x:Name="StartupCard" Glyph="&#xE7E8;" Header="Start with Windows">
+                    <ToggleSwitch x:Name="StartWithWindows" Toggled="OnStartWithWindows" MinWidth="0" AutomationProperties.Name="Start with Windows" />
+                </local:SettingCard>
+
                 <Button Content="Restore defaults…" Click="OnRestoreDefaults" Margin="0,20,0,0" />
             </StackPanel>
         </ScrollViewer>

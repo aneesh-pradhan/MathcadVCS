@@ -117,6 +117,7 @@ internal sealed class TrayController
         new("Settings", ShowSettings),
         new("Open history folder", () => Shell.OpenFolder(_store.Root)),
         new("Open log", () => Shell.Open(Log.PathName)),
+        new("Start with Windows", ToggleStartup) { Checked = Startup.IsRegistered && !Startup.IsOffInWindows },
         TrayMenuItem.Separator,
         new("Exit", Exit),
     ];
@@ -148,6 +149,17 @@ internal sealed class TrayController
     {
         Change(() => _settings.AutoSnapshotPaused = !_settings.AutoSnapshotPaused);
         _tray.State = Calm;
+    }
+
+    private void ToggleStartup()
+    {
+        try { Shell.StartWithWindows(!Startup.IsRegistered || Startup.IsOffInWindows); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Log.Error("Changing the startup entry failed", ex);
+            _ = Tell($"Starting with Windows could not be changed: {ex.Message}");
+        }
+        _settingsWindow?.Fill();
     }
 
     private void OnStatus(string status)
@@ -313,10 +325,19 @@ internal sealed class TrayController
     }
 }
 
-/// <summary>Opens files and folders with whatever Windows uses for them.</summary>
+/// <summary>Opens files, folders and settings with whatever Windows uses for them.</summary>
 internal static class Shell
 {
     public static void Open(string path) => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     public static void OpenFolder(string path) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+
+    /// <summary>Turns starting at sign-in on or off. If the user turned it off in Windows, opens the page where they can turn it back on.</summary>
+    public static void StartWithWindows(bool on)
+    {
+        Startup.Register(on);
+        Log.Info($"Start with Windows: {(on ? "on" : "off")}");
+        if (on && Startup.IsOffInWindows) Open("ms-settings:startupapps");
+    }
+
     public static void Reveal(string path) => Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
 }

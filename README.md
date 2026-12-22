@@ -104,7 +104,8 @@ A standalone build:
 dotnet publish src/MathcadVCS.App -c Release -r win-x64 --self-contained false -o publish
 ```
 
-The tray menu has "Start with Windows" to launch it at login.
+The tray menu has "Start with Windows" to launch it at login. MathcadVCS and its WinUI 3 edition share this setting:
+turning it on in one turns it off in the other.
 
 To install for everyday use, run:
 
