@@ -101,6 +101,21 @@ public class SettingsTests : IDisposable
     }
 
     [Fact]
+    public void Defaults_keep_only_the_Git_export_choices()
+    {
+        var s = new AppSettings { LastGitExportDir = "D:\\repo", GitExportPush = true, GitExportSelection = ExportSelection.All, PollSeconds = 9, HistoryDir = "D:\\h", AutoSnapshotPaused = true };
+        var d = s.Defaults();
+        Assert.Equal(("D:\\repo", true, ExportSelection.All), (d.LastGitExportDir, d.GitExportPush, d.GitExportSelection));
+        Assert.Equal((5, "", false), (d.PollSeconds, d.HistoryDir, d.AutoSnapshotPaused));
+    }
+
+    [Theory]
+    [InlineData(15, "15 s")]
+    [InlineData(120, "2 min")]
+    [InlineData(3599, "59 min 59 s")]
+    public void Durations_are_short(int seconds, string text) => Assert.Equal(text, VersionText.Duration(seconds));
+
+    [Fact]
     public void Lowering_the_limit_counts_then_prunes_only_automatic_unpinned_versions()
     {
         var store = new HistoryStore(Path.Combine(_root, "h"), maxVersionsPerFile: 100);

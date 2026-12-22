@@ -16,6 +16,7 @@ public sealed partial class HistoryPage : Page
     private readonly RestoreService _restore;
     private readonly AppSettings _settings;
     private readonly Func<IReadOnlyList<string>> _openPaths;
+    private readonly Action _showSettings;
     private readonly WindowId _window;
     private readonly VersionComparer _comparer;
     private List<SheetRow> _allSheets = [];
@@ -23,9 +24,10 @@ public sealed partial class HistoryPage : Page
     private int _detailsShown; // tells a finished comparison whether another version was selected meanwhile
     private string? _detailsOf; // what the details are of, so that a new snapshot elsewhere leaves them alone
 
-    public HistoryPage(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths, WindowId window)
+    public HistoryPage(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths,
+        Action showSettings, WindowId window)
     {
-        (_store, _restore, _settings, _openPaths, _window) = (store, restore, settings, openPaths, window);
+        (_store, _restore, _settings, _openPaths, _showSettings, _window) = (store, restore, settings, openPaths, showSettings, window);
         _comparer = new VersionComparer(store);
         InitializeComponent();
     }
@@ -44,6 +46,11 @@ public sealed partial class HistoryPage : Page
         if (select is not null && _allSheets.Find(s => s.File.Key == select.Key) is { } row && !Matches(row)) Search.Text = "";
         FillSheets(select?.Key ?? CurrentFile?.Key);
     }
+
+    private void OnSettings(object sender, RoutedEventArgs e) => _showSettings();
+
+    /// <summary>A setting changed: the buttons that depend on the Mathcad folders may too.</summary>
+    public void OnSettingsChanged() => UpdateFolderButtons();
 
     public void OnVersionStored() => Reload();
 
@@ -104,6 +111,13 @@ public sealed partial class HistoryPage : Page
         MenuPin.Text = PinButton.Label;
     }
 
+    private void UpdateFolderButtons()
+    {
+        var (file, count) = (CurrentFile, Selected.Count);
+        RestoreButton.IsEnabled = count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) && !_settings.IsMathcadAutosaveFile(file.SourcePath);
+        CompareButton.IsEnabled = count is 1 or 2 && File.Exists(_settings.DiffToolPath);
+    }
+
     private async void ShowDetails()
     {
         var (file, sel) = (CurrentFile, Selected);
@@ -117,8 +131,7 @@ public sealed partial class HistoryPage : Page
         ViewButton.Label = sel.Count == 2 ? "Compare" : "View";
         ToolTipService.SetToolTip(ViewButton, sel.Count == 2 ? "Show both versions side by side in your browser" : "Show this version in your browser, without Mathcad");
         PinButton.Label = sel is [{ Pinned: true }] ? "Unpin" : "Pin";
-        RestoreButton.IsEnabled = one && file is not null && !RestoreService.IsUntitled(file.SourcePath) && !_settings.IsMathcadAutosaveFile(file.SourcePath);
-        CompareButton.IsEnabled = sel.Count is 1 or 2 && File.Exists(_settings.DiffToolPath);
+        UpdateFolderButtons();
 
         Changes.ItemsSource = null;
         Pictures.ItemsSource = null;

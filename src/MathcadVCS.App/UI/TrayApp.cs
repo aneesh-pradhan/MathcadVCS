@@ -180,14 +180,11 @@ internal sealed class TrayApp : ApplicationContext
             else
             {
                 i.Checked = !preset;
-                i.Text = preset ? "Custom…" : $"Custom ({FormatSeconds(_settings.AutoSnapshotSeconds)})…";
+                i.Text = preset ? "Custom…" : $"Custom ({VersionText.Duration(_settings.AutoSnapshotSeconds)})…";
             }
         }
         foreach (ToolStripMenuItem i in _methodMenu.DropDownItems) i.Checked = (SnapshotMethod)i.Tag! == _settings.SnapshotMethod;
     }
-
-    private static string FormatSeconds(int secs) =>
-        secs < 60 ? $"{secs} s" : secs % 60 == 0 ? $"{secs / 60} min" : $"{secs / 60} min {secs % 60} s";
 
     private void ShowSettings(IWin32Window? owner = null)
     {

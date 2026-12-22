@@ -110,7 +110,7 @@ internal sealed class SettingsForm : Form
         _mathcadDir.TextChanged += (_, _) => ShowCheck();
         _autosaveDir.TextChanged += (_, _) => ShowCheck();
         _historyDir.TextChanged += (_, _) => ShowCheck();
-        defaults.Click += (_, _) => { Fill(new AppSettings()); ShowCheck(); };
+        defaults.Click += (_, _) => { Fill(_original.Defaults()); ShowCheck(); };
         ok.Click += (_, _) => Accept();
         UpdateHints();
         ShowCheck();
@@ -147,7 +147,7 @@ internal sealed class SettingsForm : Form
     private void UpdateHints()
     {
         var secs = (int)_autoSnapshot.Value;
-        _autoSnapshotHint.Text = secs < 60 ? "" : secs % 60 == 0 ? $"({secs / 60} min)" : $"({secs / 60} min {secs % 60} s)";
+        _autoSnapshotHint.Text = secs < 60 ? "" : $"({VersionText.Duration(secs)})";
     }
 
     private void ShowCheck()

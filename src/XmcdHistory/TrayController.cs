@@ -22,6 +22,7 @@ internal sealed class TrayController
 
     private readonly DispatcherQueue _ui = DispatcherQueue.GetForCurrentThread();
     private readonly AppSettings _settings = AppSettings.Load();
+    private readonly AppSettings _atStart;
     private readonly HistoryStore _store;
     private readonly RestoreService _restore;
     private readonly SnapshotService _service;
@@ -32,10 +33,12 @@ internal sealed class TrayController
     private readonly Timer _tempCleanup;
     private string _status = "Starting…";
     private HistoryWindow? _history;
+    private SettingsWindow? _settingsWindow;
 
     /// <param name="migration">What came of moving an older build's data at this start, if there was any.</param>
     public TrayController(MigrationResult? migration)
     {
+        _atStart = _settings.Clone();
         _store = new HistoryStore(_settings.ResolvedHistoryDir, _settings.MaxVersionsPerFile);
         var validator = new WorksheetValidator(Directory.Exists(_settings.SchemaDir) ? _settings.SchemaDir : null);
         if (validator.SchemaError is { } problem) Log.Warn(problem);
@@ -101,7 +104,7 @@ internal sealed class TrayController
         new("Auto-snapshot every")
         {
             Children = Intervals.Select(i => new TrayMenuItem(i.Label, () => Change(() => _settings.AutoSnapshotSeconds = i.Seconds))
-                { Checked = i.Seconds == _settings.AutoSnapshotSeconds }).ToList(),
+                { Checked = i.Seconds == _settings.AutoSnapshotSeconds }).Append(CustomInterval()).ToList(),
         },
         new("Snapshot method")
         {
@@ -111,6 +114,7 @@ internal sealed class TrayController
         new("Warn about equation errors", () => Change(() => _settings.WarnOnEquationErrors = !_settings.WarnOnEquationErrors))
             { Checked = _settings.WarnOnEquationErrors },
         TrayMenuItem.Separator,
+        new("Settings", ShowSettings),
         new("Open history folder", () => Shell.OpenFolder(_store.Root)),
         new("Open log", () => Shell.Open(Log.PathName)),
         TrayMenuItem.Separator,
@@ -121,13 +125,29 @@ internal sealed class TrayController
     {
         change();
         _settings.Save();
+        OnSettingsChanged();
+    }
+
+    /// <summary>Brings everything in line with the settings, whether the menu or the settings window changed them.</summary>
+    private void OnSettingsChanged()
+    {
+        _store.MaxVersionsPerFile = _settings.MaxVersionsPerFile;
+        if (_tray.State != TrayState.Alert) _tray.State = Calm;
+        _service.PollNow(); // picks up a new poll interval, pause state or autosave folder straight away
+        _history?.OnSettingsChanged();
+        _settingsWindow?.Fill();
+    }
+
+    private TrayMenuItem CustomInterval()
+    {
+        var custom = Intervals.All(i => i.Seconds != _settings.AutoSnapshotSeconds);
+        return new(custom ? $"Custom ({VersionText.Duration(_settings.AutoSnapshotSeconds)})…" : "Custom…", ShowSettings) { Checked = custom };
     }
 
     private void TogglePause()
     {
         Change(() => _settings.AutoSnapshotPaused = !_settings.AutoSnapshotPaused);
         _tray.State = Calm;
-        _service.PollNow();
     }
 
     private void OnStatus(string status)
@@ -247,13 +267,36 @@ internal sealed class TrayController
     {
         if (_history is null)
         {
-            _history = new HistoryWindow(_store, _restore, _settings, () => _service.OpenPaths);
+            _history = new HistoryWindow(_store, _restore, _settings, () => _service.OpenPaths, ShowSettings);
             _history.Closed += (_, _) => _history = null;
             _history.ShowServiceStatus(_status);
         }
         _history.Show(select);
         _tray.State = Calm;
         return _history;
+    }
+
+    private void ShowSettings()
+    {
+        if (_settingsWindow is null)
+        {
+            _settingsWindow = new SettingsWindow(_settings, _atStart, _store, OnSettingsChanged, () => _history?.OnVersionStored(), Restart);
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        }
+        WindowFrame.BringToFront(_settingsWindow);
+    }
+
+    private void Restart()
+    {
+        Log.Info("Restarting to apply settings");
+        try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, Program.RestartArgument) { UseShellExecute = false }); }
+        catch (Exception ex)
+        {
+            Log.Error("Restart failed", ex);
+            _ = Tell($"Could not restart: {ex.Message}\nExit and start {AppName} again to apply the change.");
+            return;
+        }
+        Exit();
     }
 
     private void Exit()
@@ -263,6 +306,7 @@ internal sealed class TrayController
         _tempCleanup.Dispose();
         _service.Dispose();
         _history?.Close();
+        _settingsWindow?.Close();
         _tray.Dispose();
         Log.Info("XmcdHistory exiting");
         Application.Current.Exit();

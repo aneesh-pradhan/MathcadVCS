@@ -14,16 +14,6 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{StaticResource OverlayCornerRadius}" />
         </Style>
-        <Style x:Key="CardStyle" TargetType="Border">
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
-            <Setter Property="Padding" Value="12,10" />
-        </Style>
-        <Style x:Key="SecondaryText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
-            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-        </Style>
         <Style x:Key="MathText" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="Cambria, Cambria Math, Segoe UI" />
             <Setter Property="FontSize" Value="16" />
@@ -150,7 +140,16 @@
                     <TransitionCollection />
                 </ListView.ItemContainerTransitions>
             </ListView>
-            <TextBlock x:Name="ServiceStatus" Grid.Row="2" Style="{StaticResource SecondaryText}" Margin="4,0" />
+            <Grid Grid.Row="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button Click="OnSettings" Style="{StaticResource SubtleButtonStyle}" Padding="8" AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings">
+                    <FontIcon Glyph="&#xE713;" FontSize="16" />
+                </Button>
+                <TextBlock x:Name="ServiceStatus" Grid.Column="1" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" />
+            </Grid>
         </Grid>
 
         <!-- Versions -->

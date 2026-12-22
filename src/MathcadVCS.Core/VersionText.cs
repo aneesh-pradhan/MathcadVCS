@@ -57,6 +57,10 @@ public static class VersionText
         RestoreService.IsUntitled(file.SourcePath) && versions.Count > 0
             ? $"{file.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : file.DisplayName;
 
+    /// <summary>A number of seconds as "45 s", "2 min" or "1 min 30 s".</summary>
+    public static string Duration(int seconds) =>
+        seconds < 60 ? $"{seconds} s" : seconds % 60 == 0 ? $"{seconds / 60} min" : $"{seconds / 60} min {seconds % 60} s";
+
     /// <summary>The heading for a day's versions: "Today", "Yesterday" or the date.</summary>
     public static string Day(DateTime day, DateTime today) =>
         day.Date == today.Date ? "Today" : day.Date == today.Date.AddDays(-1) ? "Yesterday"

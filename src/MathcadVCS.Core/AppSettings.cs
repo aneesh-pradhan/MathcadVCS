@@ -132,6 +132,10 @@ public sealed class AppSettings
             if (p is { CanRead: true, CanWrite: true }) p.SetValue(this, p.GetValue(other));
     }
 
+    /// <summary>The defaults for everything a settings window shows; the last choices made for a Git export stay.</summary>
+    public AppSettings Defaults() =>
+        new() { LastGitExportDir = LastGitExportDir, GitExportSelection = GitExportSelection, GitExportPush = GitExportPush };
+
     /// <summary>Problems that make the settings unusable; empty when they can be saved.</summary>
     public IReadOnlyList<string> Problems()
     {
