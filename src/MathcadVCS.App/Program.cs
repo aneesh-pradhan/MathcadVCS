@@ -1,4 +1,5 @@
 using MathcadVCS.App.UI;
+using MathcadVCS.Core;
 
 namespace MathcadVCS.App;
 
@@ -27,8 +28,11 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, e) => Log.Error("UI exception", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("Unhandled exception", e.ExceptionObject as Exception);
+        var migration = AppSettings.MigrateData(); // first: it decides which folder the log and everything else is in
         Log.Info("MathcadVCS starting");
-        Application.Run(new TrayApp());
+        if (migration is { Succeeded: true }) Log.Info($"Copied {migration.Files} files from {migration.From} to {migration.To}");
+        else if (migration is not null) Log.Warn($"Could not move the data to {migration.To}, still using {migration.From}: {migration.Error}");
+        Application.Run(new TrayApp(migration));
     }
 
     private static bool WaitForPreviousCopy(Mutex single)

@@ -52,14 +52,21 @@ public sealed class AppSettings
     /// <summary>Mathcad 15 install folder (used for the schema folder and the diff tool).</summary>
     public string MathcadDir { get; set; } = @"C:\Program Files (x86)\Mathcad\Mathcad 15";
 
-    /// <summary>Where versions are stored. Empty means %LOCALAPPDATA%\MathcadVCS\history.</summary>
+    /// <summary>Where versions are stored. Empty means %USERPROFILE%\XmcdHistory\history.</summary>
     public string HistoryDir { get; set; } = "";
 
     /// <summary>Settings, log and (by default) history. Override with the MATHCADVCS_DATA environment variable.</summary>
-    public static string DataDir =>
-        Environment.GetEnvironmentVariable("MATHCADVCS_DATA") is { Length: > 0 } custom
-            ? custom
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MathcadVCS");
+    public static string DataDir => CustomDataDir ?? DataMigration.Choose(OldDataDir, NewDataDir);
+
+    private static string? CustomDataDir => Environment.GetEnvironmentVariable("MATHCADVCS_DATA") is { Length: > 0 } dir ? dir : null;
+
+    /// <summary>Outside AppData, so that Mathcad can also see it when the app runs from an MSIX package.</summary>
+    private static string NewDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "XmcdHistory");
+    private static string OldDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MathcadVCS");
+
+    /// <summary>Moves the data of an older build to today's folder; see <see cref="DataMigration"/>. Call before using any of it.</summary>
+    /// <returns>What happened, or null if there was nothing to move.</returns>
+    public static MigrationResult? MigrateData() => CustomDataDir is null ? DataMigration.Run(OldDataDir, NewDataDir) : null;
 
     public static string SettingsPath => Path.Combine(DataDir, "settings.json");
 

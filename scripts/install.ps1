@@ -1,7 +1,8 @@
 # Builds MathcadVCS (Release), installs it to %LOCALAPPDATA%\Programs\MathcadVCS, registers it to start with
 # Windows (HKCU Run, the same entry the tray menu's "Start with Windows" toggles) and starts it.
 # Also adds MathcadVCS to Windows' list of installed apps, whose Uninstall button runs uninstall.ps1.
-# Rerun after pulling changes to update. Version history in %LOCALAPPDATA%\MathcadVCS is not touched.
+# Rerun after pulling changes to update. Version history in %USERPROFILE%\XmcdHistory is not touched;
+# history from older builds, in %LOCALAPPDATA%\MathcadVCS, is copied there when the app starts.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\MathcadVCS'
@@ -41,6 +42,8 @@ Write-Host 'Added to the installed apps list'
 Remove-Item Env:MATHCADVCS_DATA -ErrorAction SilentlyContinue
 Start-Process -FilePath $exe -WorkingDirectory $dest
 Start-Sleep -Seconds 3
+$data = Join-Path $env:USERPROFILE 'XmcdHistory'
+if (-not (Test-Path $data)) { $data = Join-Path $env:LOCALAPPDATA 'MathcadVCS' } # not moved (yet)
 $p = Get-Process MathcadVCS -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
-if ($p) { Write-Host "MathcadVCS is running (PID $($p.Id)). History: $(Join-Path $env:LOCALAPPDATA 'MathcadVCS')" }
-else { Write-Warning "MathcadVCS did not stay running; see $(Join-Path $env:LOCALAPPDATA 'MathcadVCS\log.txt')" }
+if ($p) { Write-Host "MathcadVCS is running (PID $($p.Id)). History: $data" }
+else { Write-Warning "MathcadVCS did not stay running; see $(Join-Path $data 'log.txt')" }

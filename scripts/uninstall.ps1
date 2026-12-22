@@ -7,7 +7,8 @@ param([switch]$Quiet, [switch]$DeleteHistory)
 $ErrorActionPreference = 'Stop'
 $dest  = Join-Path $env:LOCALAPPDATA 'Programs\MathcadVCS'
 $exe   = Join-Path $dest 'MathcadVCS.exe'
-$data  = Join-Path $env:LOCALAPPDATA 'MathcadVCS'
+# Today's data folder, and the one older builds used, whose data is copied over but not deleted.
+$data  = @((Join-Path $env:USERPROFILE 'XmcdHistory'), (Join-Path $env:LOCALAPPDATA 'MathcadVCS') | Where-Object { Test-Path $_ })
 $run   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MathcadVCS'
 
@@ -21,18 +22,19 @@ function Show-Box([string]$text, [string]$buttons, [string]$icon, [string]$defau
 try {
     # A history folder chosen in Settings can be anywhere, so one outside the data folder is reported but never deleted.
     $custom = ''
-    $settings = Join-Path $data 'settings.json'
-    if (Test-Path $settings) {
+    $settings = $data | ForEach-Object { Join-Path $_ 'settings.json' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($settings) {
         try { $custom = [string](Get-Content $settings -Raw -Encoding UTF8 | ConvertFrom-Json).HistoryDir } catch { }
     }
-    if ($custom -and "$custom\".StartsWith("$data\", 'OrdinalIgnoreCase')) { $custom = '' } # inside the data folder: goes with it
+    if ($custom -and ($data | Where-Object { "$custom\".StartsWith("$_\", 'OrdinalIgnoreCase') })) { $custom = '' } # inside a data folder: goes with it
+    $where = $data -join ' and '
     $customNote = if ($custom) { "`n`nYour history folder $custom is never deleted; remove it yourself if you don't want it." } else { '' }
 
     if (-not $Quiet) {
         if ((Show-Box "Remove MathcadVCS from this computer?`n`nYour worksheets are not affected." 'OKCancel' 'Question') -ne 'OK') { return }
-        if (Test-Path $data) {
+        if ($data) {
             $answer = Show-Box ("Keep your version history and settings?`n`n" +
-                "Yes: keep them in $data. Installing again picks them up.`n" +
+                "Yes: keep them in $where. Installing again picks them up.`n" +
                 "No: delete them permanently. This can't be undone.$customNote") 'YesNoCancel' 'Warning' $(if ($DeleteHistory) { 'Button2' } else { 'Button1' })
             if ($answer -eq 'Cancel') { return }
             $DeleteHistory = $answer -eq 'No'
@@ -57,12 +59,12 @@ try {
         Get-ChildItem $dest -Force | Where-Object { $_.Name -ne 'uninstall.ps1' } | Remove-Item -Recurse -Force
         Remove-Item $dest -Recurse -Force
     }
-    $deleted = $DeleteHistory -and (Test-Path $data)
-    if ($deleted) { Remove-Item $data -Recurse -Force }
+    $deleted = $DeleteHistory -and $data
+    if ($deleted) { $data | Remove-Item -Recurse -Force }
     if (Test-Path $entry) { Remove-Item $entry -Recurse }
 
     $kept = if ($deleted) { 'Your version history and settings were deleted.' }
-            elseif (Test-Path $data) { "Your version history and settings are still in $data." }
+            elseif ($data) { "Your version history and settings are still in $where." }
             else { 'There was no version history to keep.' }
     if ($custom) { $kept += " Your history folder $custom was left alone." }
     Write-Host "MathcadVCS was removed. $kept"

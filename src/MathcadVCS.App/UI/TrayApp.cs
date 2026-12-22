@@ -28,7 +28,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly System.Threading.Timer _tempCleanup;
     private Action? _balloonClick;
 
-    public TrayApp()
+    /// <param name="migration">What came of moving an older build's data at this start, if there was any.</param>
+    public TrayApp(MigrationResult? migration = null)
     {
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _settings = AppSettings.Load();
@@ -87,6 +88,13 @@ internal sealed class TrayApp : ApplicationContext
         _service.MathcadCrashed += e => Post(() => OnCrash(e));
         _service.MathcadNotResponding += e => Post(() => OnNotResponding(e));
         _service.Start();
+
+        if (migration is { Succeeded: true })
+            Balloon("Your history has a new folder", $"It was copied to {migration.To}. The old copy in {migration.From} is no longer used; " +
+                "delete it when you like.", ToolTipIcon.Info, () => OpenFolder(migration.To));
+        else if (migration is not null)
+            Balloon("Your history could not be moved", $"It is safe in {migration.From} and still used from there. MathcadVCS will try " +
+                "again at its next start.", ToolTipIcon.Warning, () => OpenFile(Log.PathName));
 
         _showHistoryWait = ThreadPool.RegisterWaitForSingleObject(_showHistoryRequest,
             (_, _) => Post(() => ShowHistory()), null, Timeout.Infinite, executeOnlyOnce: false);

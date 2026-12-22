@@ -146,10 +146,14 @@ stored pictures. Pictures stored only as Windows metafiles are left out with a n
 
 | What | Where |
 |---|---|
-| Versions | `%LOCALAPPDATA%\MathcadVCS\history\<sheet>_<hash>\versions\` (`.xmcd.gz`; open them from the history window, or decompress with any gzip tool) |
+| Versions | `%USERPROFILE%\XmcdHistory\history\<sheet>_<hash>\versions\` (`.xmcd.gz`; open them from the history window, or decompress with any gzip tool) |
 | Version index | `...\index.jsonl` (one JSON line per version) |
-| Settings | `%LOCALAPPDATA%\MathcadVCS\settings.json` |
-| Log | `%LOCALAPPDATA%\MathcadVCS\log.txt` |
+| Settings | `%USERPROFILE%\XmcdHistory\settings.json` |
+| Log | `%USERPROFILE%\XmcdHistory\log.txt` |
+
+Older builds kept these in `%LOCALAPPDATA%\MathcadVCS`. The first start of a newer build copies everything to the new folder and
+checks each file against the original. The old folder is left as it was; delete it when you like. If copying fails,
+MathcadVCS keeps using the old folder and tries again at its next start.
 
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
