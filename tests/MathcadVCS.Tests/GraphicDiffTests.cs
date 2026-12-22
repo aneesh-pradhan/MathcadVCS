@@ -50,6 +50,21 @@ public class GraphicDiffTests
             return this;
         }
 
+        public SheetBuilder Math(double top, string ml)
+        {
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"40\" height=\"12\"><math>{ml}</math></region>");
+            return this;
+        }
+
+        /// <summary>An embedded table or control that sets a variable.</summary>
+        public SheetBuilder Component(double top, string output, string data)
+        {
+            var item = Item(Convert.ToBase64String(Encoding.UTF8.GetBytes(data)));
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"90\" height=\"20\"><component item-idref=\"{item}\">" +
+                         $"<inputs/><outputs><ml:id xml:space=\"preserve\">{output}</ml:id></outputs></component></region>");
+            return this;
+        }
+
         public SheetBuilder Plot(double top, string definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1) =>
             Plot(top, Encoding.UTF8.GetBytes(definition), gzipStamp, width, height, look);
 
@@ -113,6 +128,59 @@ public class GraphicDiffTests
         // Something this reader doesn't itemize is still reported.
         Assert.Equal(["~ [plot] below “a := 1”: other plot settings changed"], WorksheetDiff.Compare(older, Sheet(Definition(0, "f"))).Lines());
         Assert.Equal(["+ [plot] below “a := 1”: f vs x"], WorksheetDiff.Compare(new SheetBuilder().Eq(10, "a", "1").Build(), older).Lines());
+    }
+
+    /// <summary>a and b are numbers, k := a, f(x) := k·x, g(b) := b; then a plot with a fixed definition.</summary>
+    private static string DependentSheet(string a, string b, byte look, byte[] plot, double plotTop = 90)
+    {
+        static string Id(string n) => $"<ml:id xml:space=\"preserve\">{n}</ml:id>";
+        static string Function(string f, string x, string body) =>
+            $"<ml:define><ml:function>{Id(f)}<ml:boundVars>{Id(x)}</ml:boundVars></ml:function>{body}</ml:define>";
+        return new SheetBuilder().Eq(10, "a", a).Eq(20, "b", b).Math(30, $"<ml:define>{Id("k")}{Id("a")}</ml:define>")
+            .Math(40, Function("f", "x", $"<ml:apply><ml:mult/>{Id("k")}{Id("x")}</ml:apply>")).Math(50, Function("g", "b", Id("b")))
+            .Plot(plotTop, plot, look: look).Build();
+    }
+
+    private static byte[] PlotOf(string f) => new PlotWriter
+    {
+        Y = [PlotWriter.Call(f, PlotWriter.Id("x"))], YLimits = (PlotWriter.Num("0"), PlotWriter.Num("5")), XLimits = (PlotWriter.Num("0"), PlotWriter.Num("5")),
+    }.Build();
+
+    [Fact]
+    public void A_plot_whose_data_changed_is_listed_even_if_its_definition_did_not()
+    {
+        var older = DependentSheet("1", "1", 1, PlotOf("f"));
+        // a reaches the plot through k and f.
+        var diff = WorksheetDiff.Compare(older, DependentSheet("2", "1", 2, PlotOf("f")));
+        Assert.Equal(["~ a := 1   →   a := 2", "~ [plot] below “g(b) := b”: the plotted data changed"], diff.Lines());
+        Assert.Single(diff.GraphicChanges());
+        Assert.Equal(4, diff.Unchanged);
+        // Moved as well: listed once, as changed.
+        Assert.Equal(2, WorksheetDiff.Compare(older, DependentSheet("2", "1", 2, PlotOf("f"), plotTop: 200)).Items.Count);
+        // Its expressions can't be read: any changed definition may be the cause.
+        var unreadable = "plot A"u8.ToArray();
+        Assert.Equal(2, WorksheetDiff.Compare(DependentSheet("1", "1", 1, unreadable), DependentSheet("2", "1", 2, unreadable)).Items.Count);
+    }
+
+    [Fact]
+    public void A_plot_of_a_components_output_is_listed_when_the_component_changes()
+    {
+        string Sheet(string output, string data, byte look) => new SheetBuilder().Component(10, output, data).Plot(60, PlotOf("f"), look: look).Build();
+        Assert.Contains("~ [plot] at the top of the sheet: the plotted data changed",
+            WorksheetDiff.Compare(Sheet("f", "1 2 3", 1), Sheet("f", "1 2 4", 2)).Lines());
+        Assert.Single(WorksheetDiff.Compare(Sheet("other", "1 2 3", 1), Sheet("other", "1 2 4", 2)).Items);
+    }
+
+    [Fact]
+    public void A_redrawn_plot_is_not_a_change_unless_something_it_uses_changed()
+    {
+        var older = DependentSheet("1", "1", 1, PlotOf("f"));
+        Assert.Empty(WorksheetDiff.Compare(older, DependentSheet("1", "1", 2, PlotOf("f"))).Items);           // only redrawn
+        Assert.Equal(ChangeKind.Moved, Assert.Single(WorksheetDiff.Compare(older, DependentSheet("1", "1", 2, PlotOf("f"), 200)).Items).Kind);
+        Assert.Single(WorksheetDiff.Compare(older, DependentSheet("1", "2", 2, PlotOf("f"))).Items);          // f doesn't use b
+        Assert.Single(WorksheetDiff.Compare(older, DependentSheet("2", "1", 1, PlotOf("f"))).Items);          // not redrawn
+        // g's parameter happens to be called b; the sheet's b doesn't matter to it.
+        Assert.Single(WorksheetDiff.Compare(DependentSheet("1", "1", 1, PlotOf("g")), DependentSheet("1", "2", 2, PlotOf("g"))).Items);
     }
 
     [Fact]

@@ -141,5 +141,8 @@ by `PlotReader`. All of them parse completely. The item holds no plotted data, o
   0–4 mean "default, left out" for symbol, type, line weight, symbol weight and legend label. Types: lines, points,
   error, bar, step, draw, stem, solid bar. Symbols: none, x, +, box, diamond, circle, 6 (never seen; presumably
   triangle), solid box, solid diamond, solid circle, solid triangle.
-- **Not detected.** If a plot's data changes but its limits are all typed, the item stays the same, so the diff does not
-  list the plot. The equation that changed is still listed.
+- **Changed data.** If a plot's data changes but its limits don't (all typed, say), the item stays the same and only the
+  stored picture differs. Whether Mathcad redraws unchanged data identically is untested, so the diff lists such a plot
+  only if something it uses also changed: a definition, or a component (whose `<inputs>` and `<outputs>` name its
+  variables), directly or through other definitions. Not detected: data read from a file that changed, and changes seen
+  through a save-free snapshot, which carries the old picture over.

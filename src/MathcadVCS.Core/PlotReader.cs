@@ -25,6 +25,9 @@ public sealed record PlotTrace(string LegendLabel, string Color, string Line, st
 public sealed record PlotInfo(string Title, bool LegendShown, IReadOnlyDictionary<string, PlotAxis>? Axes,
     IReadOnlyDictionary<string, PlotAxisFormat> Formats, IReadOnlyList<PlotTrace> Traces)
 {
+    /// <summary>Every name used in the expressions, limits and markers; null if the expressions are unknown.</summary>
+    public IReadOnlyCollection<string>? Names { get; init; }
+
     /// <summary>The plotted expressions in trace order: the y axis, then the second y axis.</summary>
     public IReadOnlyList<string> Plotted =>
         Axes is null ? [] : [.. new[] { "r", "y", "y2" }.Where(Axes.ContainsKey).SelectMany(a => Axes[a].Expressions)];
@@ -88,19 +91,23 @@ public static class PlotReader
         formatAt += at;
 
         Dictionary<string, PlotAxis>? axes = null;
+        HashSet<string>? names = null;
         var isPolar = (bool?)null;
         try
         {
             var graph = new TreeReader(r, nodeClass).Read();
             if (r.Position + 1 == formatAt || r.Position + 2 == formatAt) // a one- or two-byte object number comes first
+            {
                 (axes, isPolar) = ReadAxes(graph);
+                names = [.. Leaves(graph).Where(n => !n.IsEmpty && n.Op != Str && (n.Flags & 0x10) == 0).Select(n => n.Text!)];
+            }
         }
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException) { }
 
         // Polar plots store two axes and X-Y plots three; without the expressions, try both.
         foreach (var polar in isPolar is { } known ? [known] : new[] { false, true })
         {
-            try { return ReadFormat(new Cursor(data, formatAt + 5, r.Wide), polar, axes); }
+            try { return ReadFormat(new Cursor(data, formatAt + 5, r.Wide), polar, axes) with { Names = names }; }
             catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException) { }
         }
         return null;
@@ -216,6 +223,8 @@ public static class PlotReader
     private static string Show(Node n) => MathText.Render(ToXml(n));
 
     private static IEnumerable<Node> Flatten(Node n, int op) => n.Op == op ? n.Kids.SelectMany(k => Flatten(k, op)) : [n];
+
+    private static IEnumerable<Node> Leaves(Node n) => n.IsLeaf ? [n] : n.Kids.SelectMany(Leaves);
 
     /// <summary>The node as Mathcad's math XML, so plots read the same as equations.</summary>
     private static XElement ToXml(Node n)

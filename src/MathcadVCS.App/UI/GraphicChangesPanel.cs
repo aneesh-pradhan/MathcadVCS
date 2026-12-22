@@ -63,7 +63,8 @@ internal sealed class GraphicChangesPanel : FlowLayoutPanel
         string? note = null;
         Image? marked = null;
         // Only compare pixels when the content changed; a resized picture shows the same image at another size.
-        var contentChanged = change.Before?.Graphic?.ContentHash != change.After?.Graphic?.ContentHash;
+        var contentChanged = change.Before?.Graphic?.ContentHash != change.After?.Graphic?.ContentHash
+            || change.After?.Graphic?.DataChanged == true;
         if (before is not null && after is not null && contentChanged)
         {
             if (before.Size == after.Size) (marked, note) = MarkDifferences(before, after);

@@ -18,6 +18,12 @@ public sealed record DiffRegion(string Kind, string Display, string Key, double 
 {
     /// <summary>For plots, pictures and other embedded objects: what can be said about their content.</summary>
     public GraphicInfo? Graphic { get; init; }
+
+    /// <summary>The bare names a definition gives a value to ("f" for f(x)), or a component's outputs; empty for everything else.</summary>
+    public IReadOnlyCollection<string> Defines { get; init; } = [];
+
+    /// <summary>The names a definition, component or plot uses, or null if a plot's expressions can't be read.</summary>
+    public IReadOnlyCollection<string>? Uses { get; init; } = [];
 }
 
 /// <summary>
@@ -33,6 +39,9 @@ public sealed record GraphicInfo(string ContentHash, double Width, double Height
 {
     /// <summary>What a 2D plot shows; null for anything else, and for plots that can't be read.</summary>
     public PlotInfo? Plot { get; init; }
+
+    /// <summary>Set on the newer side of a comparison: same plot definition, but drawn from data that changed.</summary>
+    public bool DataChanged { get; init; }
 }
 
 public sealed record DiffItem(ChangeKind Kind, DiffRegion? Before, DiffRegion? After)
@@ -82,6 +91,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
 /// Compares two Mathcad 14/15 XML worksheets region by region and reports which equations and text were added, removed,
 /// changed or moved. Regions are paired by identical content first (anywhere on the page), then by what an equation
 /// defines, then by position. Region ids are not used: save-free snapshots and Mathcad renumber them.
+/// A plot whose own definition is the same still counts as changed if its data did (see <see cref="AffectedNames"/>).
 /// </summary>
 public static partial class WorksheetDiff
 {
@@ -98,6 +108,7 @@ public static partial class WorksheetDiff
         var after = newer.ToList();
         var items = new List<DiffItem>();
         var unchanged = 0;
+        var redrawn = new List<(DiffRegion Before, DiffRegion After)>();
 
         // 1. Same content: unchanged, or moved.
         foreach (var a in after.ToList())
@@ -106,7 +117,9 @@ public static partial class WorksheetDiff
             if (b is null) continue;
             before.Remove(b);
             after.Remove(a);
-            if (Distance(a, b) <= SamePlace) unchanged++;
+            if (a.Kind == "plot" && a.Graphic?.Image is { } now && b.Graphic?.Image is { } then && !now.AsSpan().SequenceEqual(then))
+                redrawn.Add((b, a)); // decided below, once the changed equations are known
+            else if (Distance(a, b) <= SamePlace) unchanged++;
             else items.Add(new DiffItem(ChangeKind.Moved, b, a));
         }
 
@@ -134,8 +147,58 @@ public static partial class WorksheetDiff
 
         items.AddRange(after.Select(a => new DiffItem(ChangeKind.Added, null, a)));
         items.AddRange(before.Select(b => new DiffItem(ChangeKind.Removed, b, null)));
+
+        // 4. Plots with the same definition but another stored picture. The picture alone proves little (Mathcad may
+        // redraw the same data slightly differently), so an equation the plot depends on must have changed too.
+        if (redrawn.Count > 0)
+        {
+            var affected = AffectedNames(items, older.Concat(newer));
+            foreach (var (b, a) in redrawn)
+            {
+                if (affected.Count > 0 && (a.Uses is null || a.Uses.Any(affected.Contains)))
+                    items.Add(new DiffItem(ChangeKind.Changed, b, a with { Graphic = a.Graphic! with { DataChanged = true } }));
+                else if (Distance(a, b) <= SamePlace) unchanged++;
+                else items.Add(new DiffItem(ChangeKind.Moved, b, a));
+            }
+        }
         var ordered = items.OrderBy(i => i.Kind == ChangeKind.Moved).ThenBy(i => i.Any.Top).ThenBy(i => i.Any.Left).ToList();
         return new WorksheetDiffResult(ordered, unchanged);
+    }
+
+    /// <summary>
+    /// Names whose value may differ: those of added, removed and edited definitions, and of every definition that uses
+    /// one of them, directly or through others.
+    /// </summary>
+    private static HashSet<string> AffectedNames(IEnumerable<DiffItem> items, IEnumerable<DiffRegion> regions)
+    {
+        var affected = items.Where(i => i.Kind != ChangeKind.Moved)
+            .SelectMany(i => (i.Before?.Defines ?? []).Concat(i.After?.Defines ?? [])).ToHashSet();
+        var pending = regions.Where(r => r.Defines.Count > 0).ToList();
+        while (affected.Count > 0 && pending.RemoveAll(r =>
+               {
+                   if (r.Uses is null || !r.Uses.Any(affected.Contains)) return false;
+                   affected.UnionWith(r.Defines);
+                   return true;
+               }) > 0) { }
+        return affected;
+    }
+
+    /// <summary>What a definition or component defines and uses, by bare name. A function's own parameters count as neither.</summary>
+    private static (HashSet<string> Defines, HashSet<string> Uses) Names(XElement expr)
+    {
+        // A component (Excel table, slider, …) reads its inputs and sets its outputs.
+        if (expr.Name.LocalName == "component")
+            return (Ids(expr.Elements().Where(e => e.Name.LocalName == "outputs")), Ids(expr.Elements().Where(e => e.Name.LocalName == "inputs")));
+        if (expr.Name.LocalName is not ("define" or "globalDefine") || expr.Elements().FirstOrDefault() is not { } target) return ([], []);
+        var parameters = Ids(target.Elements().Where(e => e.Name.LocalName == "boundVars"));
+        var defines = Ids([target]);
+        var uses = Ids(expr.Elements().Skip(1));
+        defines.ExceptWith(parameters);
+        uses.ExceptWith(parameters);
+        return (defines, uses);
+
+        static HashSet<string> Ids(IEnumerable<XElement> within) =>
+            [.. within.DescendantsAndSelf().Where(e => e.Name.LocalName == "id").Select(MathText.Render)];
     }
 
     /// <summary>Every region of a worksheet, including those inside collapsible areas.</summary>
@@ -158,8 +221,9 @@ public static partial class WorksheetDiff
                     string display, defined;
                     try { display = MathText.Render(expr); defined = MathText.DefinedName(expr) ?? ""; }
                     catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { display = key; defined = ""; }
+                    var (defines, uses) = Names(expr);
                     list.Add(new DiffRegion("Equation", display, key, left, top, defined.Length > 0 ? defined : null,
-                        content.Attribute("error")?.Value));
+                        content.Attribute("error")?.Value) { Defines = defines, Uses = uses });
                     break;
                 case "text":
                     var text = Spaces().Replace(string.Concat(content.DescendantNodes().OfType<XText>().Select(t => t.Value + " ")), " ").Trim();
@@ -219,7 +283,11 @@ public static partial class WorksheetDiff
         {
             Plot = kind == "plot" ? PlotReader.TryRead(items.Bytes(content.Attribute("item-idref")?.Value)) : null,
         };
-        return new DiffRegion(kind, $"[{kind}]", key, left, top, null, null) { Graphic = graphic };
+        var (defines, uses) = Names(content);
+        return new DiffRegion(kind, $"[{kind}]", key, left, top, null, null)
+        {
+            Graphic = graphic, Defines = defines, Uses = kind == "plot" ? graphic.Plot?.Names : uses,
+        };
     }
 
     /// <summary>One line on how a plot or picture changed: its content, its pixel size, its size on the page.</summary>
@@ -239,6 +307,7 @@ public static partial class WorksheetDiff
                 _ => "content changed",
             });
         }
+        else if (after.DataChanged) parts.Add("the plotted data changed");
         if (Math.Abs(before.Width - after.Width) > 0.5 || Math.Abs(before.Height - after.Height) > 0.5)
             parts.Add($"resized {before.Width:0.#}×{before.Height:0.#} → {after.Width:0.#}×{after.Height:0.#} pt");
         return parts.Count == 0 ? "display settings changed" : string.Join("; ", parts);

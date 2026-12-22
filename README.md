@@ -48,8 +48,10 @@ your work.
   Select two versions to compare them instead. Text regions are compared too. Plots and pictures are listed by
   where they are ("plot below “F := m·a”") with what changed. For X-Y and polar plots that is the traces, axis limits
   (typed, or adjusted by Mathcad when the data changed), titles, labels and formatting, e.g. `added trace g(x)` or
-  `y limits auto..auto → 0..5`. For a picture it is whether it was replaced (with its pixel size) or resized. Below the list, each changed plot or picture is shown before and after, with the pixels
-  that differ marked in red; click a picture to open it full size. From the window you can also:
+  `y limits auto..auto → 0..5`. A plot that is set up the same but drawn from changed equations says `the plotted data
+  changed`. For a picture it is whether it was replaced (with its pixel size) or resized. Below the list, each changed
+  plot or picture is shown before and after, with the pixels that differ marked in red; click a picture to open it full
+  size. From the window you can also:
   - open any version as a copy in Mathcad;
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
@@ -137,7 +139,8 @@ snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod
   crash. That is why sheets with equation errors get save-free snapshots instead. A sheet that crashes on save without
   showing any error would still be saved normally; choose *Always save-free* in the tray menu for such a sheet.
 - **What a save-free snapshot covers.** Equations are current; text, plots, images and the positions of non-equation
-  regions come from the newest stored file (your last save or the last full snapshot). A new equation's width is
+  regions come from the newest stored file (your last save or the last full snapshot), so a plot drawn from changed
+  equations can keep its old picture and not be listed as changed. A new equation's width is
   estimated until Mathcad lays it out. Math typed inside a text region is not read live.
 - **Crash detection** relies on Mathcad's exit code. A crash that Windows reports with exit code 0 would look like a
   normal exit; Mathcad's own close prompt and the unsaved-work check still apply then.
