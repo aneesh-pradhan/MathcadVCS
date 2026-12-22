@@ -49,7 +49,8 @@ your work.
   where they are ("plot below “F := m·a”") with what changed. For X-Y and polar plots that is the traces, axis limits
   (typed, or adjusted by Mathcad when the data changed), titles, labels and formatting, e.g. `added trace g(x)` or
   `y limits auto..auto → 0..5`. A plot that is set up the same but drawn from changed equations says `the plotted data
-  changed`. For a picture it is whether it was replaced (with its pixel size) or resized. Below the list, each changed
+  changed`. 3D plots are named by type and content (`surface plot of M`), and changes to their expressions, type, limits,
+  title, labels, view, colormap and QuickPlot ranges are listed. For a picture it is whether it was replaced (with its pixel size) or resized. Below the list, each changed
   plot or picture is shown before and after, with the pixels that differ marked in red; click a picture to open it full
   size. From the window you can also:
   - open any version as a copy in Mathcad;

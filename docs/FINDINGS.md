@@ -118,7 +118,8 @@ by `PlotReader`. All of them parse completely. The item holds no plotted data, o
 - **Encoding.** Little-endian. A *number* is one byte up to 0x3F, or two when the first is 0x40–0x7F (6 high bits, then
   the low byte). *Text* is a number (length), then characters: UTF-16 if the tree version is 0x1A or later, else one byte
   each. A *class header* is the name (length first), int32 version, two bytes, int32 object number.
-- **Order.** `eqRegion` and its base classes (position; skipped), the expression `tree`, then its graph node's trailer:
+- **Order.** `eqRegion` and its base classes (the region's position on the page in pixels, and its id; skipped, or a plot
+  that only moved would look changed), the expression `tree`, then its graph node's trailer:
   `d2_graph_format`, `graphData`, `axisFormat`, `trace2D`, and in newer files `NumericalFormat` (not read).
 - **Tree.** After `tree`: int32 version, two bytes, int32 node class number. A node is int32 operator, flags byte, parent's
   number, children, trailer. Each child is preceded by its number (they count up by one) and the node class number.
@@ -146,3 +147,29 @@ by `PlotReader`. All of them parse completely. The item holds no plotted data, o
   only if something it uses also changed: a definition, or a component (whose `<inputs>` and `<outputs>` name its
   variables), directly or through other definitions. Not detected: data read from a file that changed, and changes seen
   through a save-free snapshot, which carries the old picture over.
+
+## 3D plot items
+
+Worked out from 232 plots in the sheets Mathcad ships, checked against their stored pictures, and read by `Plot3DReader`.
+All of them parse to the last byte.
+
+- **Region.** `<component>` with `clsid-buddy` (or `clsid`) 013500E0-1122-11DB-9380-000D56C6051A, or
+  62E334B8-FDDA-4B2B-9BB4-48DEF95F2AF1 in sheets from older versions. What is plotted is ordinary math in `<inputs>`:
+  one expression, a `sequence`, or a one-row `matrix` with an empty slot.
+- **Item.** The region's position and id, then an OLE compound file whose `Contents` stream holds the settings. Same
+  layout for both classes. Little-endian; every part starts with uint16 1 and 9 (*v* below). *Text* is an MFC string: a
+  length byte and one byte per character, or FF FE FF, length and UTF-16.
+- **Head:** v, size (two int32), 26 constant bytes, five doubles (three view angles in radians, viewing distance, zoom),
+  border flag, equal scales flag, one byte, two RGBA colors, one byte, title, 15 bytes. Then v, axis style (0 perimeter,
+  1 corner, 2 none), five bytes, box flag, one byte.
+- **Axes**, in the order y, z, x: v, flags (first: numbers shown; last: automatic limits), label, five uint16 (grids and
+  weights), int32 axis number, two bytes, typed limits, limits from the data (doubles), one byte.
+- **Then** three back planes (68 bytes each), seven light slots (0, or 1 and 28 bytes), int32 number of plots.
+- **Each plot:** v, 30 bytes (colors, scales), uint16 type (0 surface, 1 contour, 2 data points, 3 vector field, 4 bar,
+  5 patch), uint16 1, two int32 of drawing flags (not decoded), float size, six floats (extent of the data), 12 bytes,
+  uint16 colormap, 28 bytes, QuickPlot flag and if set four doubles (ranges) and two uint16 (points) and two bytes, then
+  the colormap's name (often empty).
+- **Colormaps:** 0 Rainbow, 1 Grayscale, then the `cmaps` folder in alphabetical order. Seen: 0–4 and 8; 3 (Fire) and 8
+  (Royal) are confirmed by their stored names, the rest is inferred.
+- **Not itemized:** drawing flags (wireframe or filled, line and point style), colors, lights, back planes. A change to
+  only these is reported as "other plot settings changed".

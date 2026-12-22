@@ -55,6 +55,13 @@ public static class PlotReader
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException) { return null; }
     }
 
+    /// <summary>
+    /// The part of the item that describes the plot. What comes before it is the region's id and place on the page, so
+    /// the whole item changes when a plot is only moved.
+    /// </summary>
+    public static ReadOnlySpan<byte> Definition(byte[] data) =>
+        data.AsSpan().IndexOf("\u0004tree"u8) is var at and >= 0 ? data.AsSpan(at) : data;
+
     private const int Root = 0x700D, Disabled = 0x4013, Graph = 0xC119, Pair = 0xC19F, List = 0xC30A, Parens = 0x708E,
         Apply = 0xCE12, Matrix = 0xC130, Postfix = 0xCC52, Derivative = 0xF924, Str = 0x0F5A;
 

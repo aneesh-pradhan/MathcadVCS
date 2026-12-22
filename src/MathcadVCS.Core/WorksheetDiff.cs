@@ -9,7 +9,7 @@ namespace MathcadVCS.Core;
 public enum ChangeKind { Added, Removed, Changed, Moved }
 
 /// <summary>One region of a worksheet, reduced to what the diff compares and shows.</summary>
-/// <param name="Kind">"Equation", "Text", or the element name of other regions ("plot", "picture", …).</param>
+/// <param name="Kind">"Equation", "Text", "3D plot", or the element name of other regions ("plot", "picture", …).</param>
 /// <param name="Display">One-line readable form: the equation as text, the text's words, or for a plot or picture,
 /// where it is ("below “F := m·a”").</param>
 /// <param name="Key">What must be equal for two regions to count as the same content.</param>
@@ -28,9 +28,11 @@ public sealed record DiffRegion(string Kind, string Display, string Key, double 
 
 /// <summary>
 /// The measurable parts of a plot, picture or other embedded object. A change is detected by hash and shown as
-/// before/after pictures; for 2D plots it is also itemized, as far as <see cref="PlotReader"/> can read them.
+/// before/after pictures; for plots it is also itemized, as far as <see cref="PlotReader"/> and
+/// <see cref="Plot3DReader"/> can read them.
 /// </summary>
-/// <param name="ContentHash">Hash of the binary item(s) holding the content (decompressed), not of the cached picture.</param>
+/// <param name="ContentHash">Hash of the binary item(s) holding the content (decompressed), not of the cached picture. For
+/// plots, only of the part describing the plot, together with a 3D plot's expressions.</param>
 /// <param name="Width">Region width in points.</param>
 /// <param name="Height">Region height in points.</param>
 /// <param name="PixelWidth">A picture's own size in pixels (0 if unknown, e.g. plots).</param>
@@ -39,6 +41,12 @@ public sealed record GraphicInfo(string ContentHash, double Width, double Height
 {
     /// <summary>What a 2D plot shows; null for anything else, and for plots that can't be read.</summary>
     public PlotInfo? Plot { get; init; }
+
+    /// <summary>What a 3D plot shows; null for anything else.</summary>
+    public Plot3DInfo? Plot3D { get; init; }
+
+    /// <summary>What is plotted, or null if unknown or not a plot.</summary>
+    public string? PlotSummary => Plot?.Summary ?? Plot3D?.Summary;
 
     /// <summary>Set on the newer side of a comparison: same plot definition, but drawn from data that changed.</summary>
     public bool DataChanged { get; init; }
@@ -63,7 +71,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
     {
         foreach (var i in Items.Where(i => i.Kind != ChangeKind.Moved))
         {
-            var label = i.Any.Kind == "Equation" ? "" : $"[{i.Any.Kind.ToLowerInvariant()}] ";
+            var label = i.Any.Kind == "Equation" ? "" : $"[{(i.Any.Kind == "Text" ? "text" : i.Any.Kind)}] ";
             yield return i.Kind switch
             {
                 ChangeKind.Added => $"+ {label}{i.After!.Display}{Plotted(i.After)}{Err(i.After)}",
@@ -77,7 +85,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
         if (moved.Count > 0)
             yield return $"↕ moved: {string.Join(", ", moved.Take(5).Select(m => Short(m.After!.Display)))}{(moved.Count > 5 ? $" and {moved.Count - 5} more" : "")}";
 
-        static string Plotted(DiffRegion r) => r.Graphic?.Plot?.Summary is { } s ? $": {s}" : "";
+        static string Plotted(DiffRegion r) => r.Graphic?.PlotSummary is { } s ? $": {s}" : "";
         static string Err(DiffRegion r) => r.Error is { Length: > 0 } e ? $"   ⚠ {e}" : "";
         static string Short(string s) => s.Length > 30 ? s[..29] + "…" : s;
     }
@@ -96,6 +104,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
 public static partial class WorksheetDiff
 {
     private static readonly XNamespace Ws = "http://schemas.mathsoft.com/worksheet30";
+    private const string Plot3DKind = "3D plot";
     private const double SamePlace = 3;   // points; closer than this is "not moved"
     private const double NearbyPlace = 36; // points; an edited region usually stays this close
 
@@ -117,7 +126,7 @@ public static partial class WorksheetDiff
             if (b is null) continue;
             before.Remove(b);
             after.Remove(a);
-            if (a.Kind == "plot" && a.Graphic?.Image is { } now && b.Graphic?.Image is { } then && !now.AsSpan().SequenceEqual(then))
+            if (a.Kind is "plot" or Plot3DKind && a.Graphic?.Image is { } now && b.Graphic?.Image is { } then && !now.AsSpan().SequenceEqual(then))
                 redrawn.Add((b, a)); // decided below, once the changed equations are known
             else if (Distance(a, b) <= SamePlace) unchanged++;
             else items.Add(new DiffItem(ChangeKind.Moved, b, a));
@@ -257,11 +266,12 @@ public static partial class WorksheetDiff
     private static DiffRegion ReadGraphic(XElement region, XElement content, BinaryItems items, double left, double top)
     {
         var kind = content.Name.LocalName;
+        if (kind == "component" && Plot3DReader.IsPlotClass((content.Attribute("clsid-buddy") ?? content.Attribute("clsid"))?.Value)) kind = Plot3DKind;
         var copy = new XElement(content);
         var hashes = new List<string>();
         foreach (var a in copy.DescendantsAndSelf().Attributes("item-idref").ToList())
         {
-            var hash = items.Hash(a.Value);
+            var hash = items.Hash(a.Value, kind);
             hashes.Add(hash);
             a.Value = hash;
         }
@@ -279,9 +289,22 @@ public static partial class WorksheetDiff
             image = ImageSize(rendering).Width > 0 ? rendering : null;
             if (raster is null) (pw, ph) = (0, 0);
         }
+        Plot3DInfo? plot3D = null;
+        if (kind == Plot3DKind)
+        {
+            var inputs = content.Element(Ws + "inputs")?.Elements().ToList() ?? [];
+            // Several plots are a list, or in some sheets a matrix padded with an empty slot.
+            if (inputs is [{ } only] && (only.Name.LocalName == "sequence" ||
+                                         (only.Name.LocalName == "matrix" && only.Elements().Any(e => e.Name.LocalName == "placeholder"))))
+                inputs = [.. only.Elements()];
+            plot3D = new Plot3DInfo([.. inputs.Where(e => e.Name.LocalName != "placeholder").Select(MathText.Render)],
+                Plot3DReader.TryRead(Plot3DReader.Contents(items.Bytes(content.Attribute("item-idref")?.Value))));
+            hashes.AddRange(plot3D.Expressions);
+        }
         var graphic = new GraphicInfo(string.Join("+", hashes), width, height, pw, ph, image)
         {
             Plot = kind == "plot" ? PlotReader.TryRead(items.Bytes(content.Attribute("item-idref")?.Value)) : null,
+            Plot3D = plot3D,
         };
         var (defines, uses) = Names(content);
         return new DiffRegion(kind, $"[{kind}]", key, left, top, null, null)
@@ -300,6 +323,7 @@ public static partial class WorksheetDiff
             {
                 "plot" when before.Plot is { } p1 && after.Plot is { } p2 && (p1.Axes is null) == (p2.Axes is null) => DescribePlot(p1, p2),
                 "plot" => "the plot changed (data, traces, axes or formatting)",
+                Plot3DKind when before.Plot3D is { } p1 && after.Plot3D is { } p2 => DescribePlot(p1, p2),
                 "picture" when before.PixelWidth > 0 && after.PixelWidth > 0 &&
                                (before.PixelWidth, before.PixelHeight) != (after.PixelWidth, after.PixelHeight) =>
                     $"image replaced ({before.PixelWidth}×{before.PixelHeight} px → {after.PixelWidth}×{after.PixelHeight} px)",
@@ -318,6 +342,14 @@ public static partial class WorksheetDiff
         var parts = PlotDiff.Describe(before, after);
         // Say so when something changed that isn't in the list: always possible if the expressions couldn't be read.
         if (before.Axes is null) parts.Add(parts.Count == 0 ? "expressions, limits or settings changed" : "expressions or limits may have changed too");
+        else if (parts.Count == 0) parts.Add("other plot settings changed");
+        return string.Join("; ", parts);
+    }
+
+    private static string DescribePlot(Plot3DInfo before, Plot3DInfo after)
+    {
+        var parts = PlotDiff.Describe(before, after);
+        if (before.Settings is null || after.Settings is null) parts.Add(parts.Count == 0 ? "data or settings changed" : "data or settings may have changed too");
         else if (parts.Count == 0) parts.Add("other plot settings changed");
         return string.Join("; ", parts);
     }
@@ -374,8 +406,18 @@ public static partial class WorksheetDiff
             return _decoded[id] = bytes;
         }
 
-        public string Hash(string id) =>
-            Bytes(id) is { } b ? Convert.ToHexString(SHA256.HashData(b), 0, 12) : "missing";
+        /// <summary>For plots, leaves out the parts that change when the plot is only moved or resized.</summary>
+        public string Hash(string id, string kind)
+        {
+            if (Bytes(id) is not { } b) return "missing";
+            var part = kind switch
+            {
+                "plot" => PlotReader.Definition(b),
+                Plot3DKind when Plot3DReader.Contents(b) is { Length: > 12 } settings => settings.AsSpan(12), // after version and size
+                _ => b,
+            };
+            return Convert.ToHexString(SHA256.HashData(part), 0, 12);
+        }
     }
 
     /// <summary>

@@ -77,6 +77,16 @@ public class GraphicDiffTests
             return this;
         }
 
+        public SheetBuilder Plot3D(double top, string inputs, byte[] item, byte look = 1)
+        {
+            var plot = Item(Gzip(item), gzip: true);
+            var rendering = Item(Convert.ToBase64String(Png(267, 200, look)));
+            _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"200\" height=\"150\">" +
+                         $"<component clsid-buddy=\"013500E0-1122-11DB-9380-000D56C6051A\" item-idref=\"{plot}\"><inputs>{inputs}</inputs><outputs/></component>" +
+                         $"<rendering item-idref=\"{rendering}\"/></region>");
+            return this;
+        }
+
         public SheetBuilder Picture(double top, int pw, int ph, byte tag = 0, double width = 100, double height = 80)
         {
             var png = Item(Convert.ToBase64String(Png(pw, ph, tag)));
@@ -181,6 +191,51 @@ public class GraphicDiffTests
         Assert.Single(WorksheetDiff.Compare(older, DependentSheet("2", "1", 1, PlotOf("f"))).Items);          // not redrawn
         // g's parameter happens to be called b; the sheet's b doesn't matter to it.
         Assert.Single(WorksheetDiff.Compare(DependentSheet("1", "1", 1, PlotOf("g")), DependentSheet("1", "2", 2, PlotOf("g"))).Items);
+    }
+
+    /// <summary>The start of a plot item: the region's place on the page and its id.</summary>
+    private static byte[] Placed(int top, byte[] plot) => [.. "shpRect"u8, .. BitConverter.GetBytes(top), .. BitConverter.GetBytes(top * 7), .. plot];
+
+    [Fact]
+    public void A_plot_pushed_down_the_page_is_moved_not_changed()
+    {
+        // Mathcad stores the region's position and id in the plot item too.
+        var older = new SheetBuilder().Eq(10, "a", "1").Plot(40, Placed(40, PlotOf("f"))).Plot3D(300, Id3D("M"), Placed(300, new Plot3DWriter().Build())).Build();
+        var newer = new SheetBuilder().Eq(10, "a", "1").Plot(80, Placed(80, PlotOf("f"))).Plot3D(340, Id3D("M"), Placed(340, new Plot3DWriter().Build())).Build();
+        var diff = WorksheetDiff.Compare(older, newer);
+        Assert.Equal([ChangeKind.Moved, ChangeKind.Moved], diff.Items.Select(i => i.Kind));
+    }
+
+    private static string Id3D(string name) => $"<ml:id xml:space=\"preserve\">{name}</ml:id>";
+
+    [Fact]
+    public void A_3D_plot_says_what_it_shows_and_what_changed()
+    {
+        string Sheet(string inputs, Plot3DWriter plot, string a = "1", byte look = 1) =>
+            new SheetBuilder().Eq(10, "a", a).Math(20, $"<ml:define>{Id3D("M")}{Id3D("a")}</ml:define>").Plot3D(40, inputs, plot.Build(), look).Build();
+        const string At = "[3D plot] below “M := a”";
+        var older = Sheet(Id3D("M"), new Plot3DWriter());
+
+        Assert.Equal([$"+ {At}: surface plot of M"],
+            WorksheetDiff.Compare(new SheetBuilder().Eq(10, "a", "1").Math(20, $"<ml:define>{Id3D("M")}{Id3D("a")}</ml:define>").Build(), older).Lines());
+        Assert.Equal([$"~ {At}: M: surface → contour; z limits auto → 0..5; added title “T”; rotated"],
+            WorksheetDiff.Compare(older, Sheet(Id3D("M"), new Plot3DWriter { Types = [1], ZTyped = (0, 5), Title = "T", Tilt = 1 })).Lines());
+        Assert.Equal([$"~ {At}: added N"],
+            WorksheetDiff.Compare(older, Sheet($"<ml:sequence>{Id3D("M")}{Id3D("N")}</ml:sequence>", new Plot3DWriter { Types = [0, 2] })).Lines());
+        Assert.Equal([$"~ {At}: M → N"], WorksheetDiff.Compare(older, Sheet(Id3D("N"), new Plot3DWriter())).Lines());
+        // Resizing also changes the stored size; that alone isn't a changed plot.
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(Id3D("M"), new Plot3DWriter { Width = 9000 })).Items);
+        // Redrawn from changed data, within the same range.
+        Assert.Contains($"~ {At}: the plotted data changed", WorksheetDiff.Compare(older, Sheet(Id3D("M"), new Plot3DWriter(), "2", 2)).Lines());
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(Id3D("M"), new Plot3DWriter(), look: 2)).Items);
+    }
+
+    [Fact]
+    public void An_unreadable_3D_plot_is_still_compared()
+    {
+        string Sheet(string input, string item) => new SheetBuilder().Plot3D(40, Id3D(input), Encoding.UTF8.GetBytes(item)).Build();
+        Assert.Equal(["~ [3D plot] at the top of the sheet: data or settings changed"], WorksheetDiff.Compare(Sheet("M", "one"), Sheet("M", "two")).Lines());
+        Assert.Equal(["+ [3D plot] at the top of the sheet: M"], WorksheetDiff.Compare(new SheetBuilder().Build(), Sheet("M", "one")).Lines());
     }
 
     [Fact]
