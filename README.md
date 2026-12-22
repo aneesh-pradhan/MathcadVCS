@@ -114,6 +114,20 @@ history and settings (the default) or delete them permanently. A history folder 
 is never deleted, nor are copies opened from history (`%TEMP%\MathcadVCS`). `-Quiet` asks nothing and keeps the history;
 `-Quiet -DeleteHistory` deletes it.
 
+## Reading a sheet in a browser
+
+[web/index.html](web/index.html) is a demo that shows a worksheet without Mathcad. Open the file in a browser and drop a
+sheet on it: `.xmcd`, `.xmcdz`, or a stored version (`.xmcd.gz`). It is one page with no dependencies, and its security
+policy blocks all network requests, so a sheet can't leave the browser.
+
+- Text, equations and pictures are laid out where Mathcad put them, and areas open and close. Equations are typeset
+  from the sheet's XML, or can be shown as Mathcad drew them.
+- The side list searches the whole sheet and can show only the equations with errors.
+- Clicking a variable marks where it is defined and used.
+
+It shows the results stored in the sheet and never recalculates. Plots, components and large result tables are Mathcad's
+stored pictures. Pictures stored only as Windows metafiles are left out with a note.
+
 ## Where things are stored
 
 | What | Where |
@@ -155,5 +169,6 @@ See [docs/FINDINGS.md](docs/FINDINGS.md) for how Mathcad 15's automation interfa
 ```
 src/MathcadVCS.Core   validation, digest, history store, restore (no Windows/COM dependencies; unit-tested)
 src/MathcadVCS.App    tray app: COM bridge to Mathcad, poll loop, history window
+web/index.html        worksheet reader for the browser (demo, with a sample sheet built in)
 tests/                xUnit tests (schema tests use the local Mathcad install when present)
 ```

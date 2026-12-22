@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network access of any kind: a worksheet opened here cannot leave the browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; form-action 'none'; base-uri 'none'">
+<title>Mathcad sheet reader</title>
+<style>
+:root {
+  --desk: #dfe6dd; --bar: #f6f8f4; --ink: #1b2822; --soft: #55665c; --line: #c3cec3; --accent: #1c6446; --accent-ink: #fff;
+  --hover: #e6ede4; --error: #b3261e; --def: #1c6446; --use: #d29a00;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #18201c; --bar: #212b26; --ink: #e4ebe5; --soft: #9fb0a5; --line: #3a4840; --accent: #7cc9a3; --accent-ink: #10251b;
+    --hover: #2c3932; --error: #ff9a90; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / 300px minmax(0, 1fr); background: var(--desk); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button, select { background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 5px 11px; cursor: pointer; }
+button:hover, select:hover { background: var(--hover); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.primary:hover { filter: brightness(1.1); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#name { font-weight: 600; margin: 0 auto 0 4px; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+#name small { font-weight: 400; color: var(--soft); margin-left: 8px; }
+#outlineToggle { display: none; }
+
+nav { display: flex; flex-direction: column; min-height: 0; background: var(--bar); border-right: 1px solid var(--line); }
+nav .find { padding: 10px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+nav input[type=search] { width: 100%; padding: 6px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--desk); }
+#errorsOnly { justify-self: start; color: var(--error); }
+#errorsOnly[aria-pressed=true] { background: var(--error); color: var(--bar); }
+#outline { overflow: auto; flex: 1; margin: 0; padding: 6px 0; list-style: none; }
+#outline button { display: block; width: 100%; border: 0; border-radius: 0; text-align: left; padding: 4px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#outline .math { font-family: Cambria, "Times New Roman", serif; font-size: 15px; }
+#outline .heading { font-weight: 600; padding-top: 10px; }
+#outline .text, #outline .object { color: var(--soft); }
+#outline .bad { color: var(--error); }
+#outline .now { background: var(--hover); box-shadow: inset 3px 0 var(--accent); }
+#outline .none { padding: 8px 12px; color: var(--soft); }
+
+main { position: relative; overflow: auto; padding: 24px; }
+#sheet { position: relative; background: #fff; color: #000; margin: 0 auto; box-shadow: 0 1px 4px #0003; color-scheme: light; }
+#sheet.drop, main.drop { outline: 3px dashed var(--accent); outline-offset: -8px; }
+.r { position: absolute; }
+.r.math, .inline { white-space: nowrap; }
+.r.bordered { outline: 1px solid #000; }
+.r.bad { outline: 1px solid #c62828; outline-offset: 3px; }
+.r.off { opacity: .45; }
+.r.target { outline: 2px solid var(--accent); outline-offset: 4px; }
+.r.isuse { box-shadow: 0 0 0 4px #ffe48a; background: #ffe48a; }
+.r.isdef { box-shadow: 0 0 0 4px #b9e6cd; background: #b9e6cd; }
+.r img { display: block; }
+.break { position: absolute; left: 0; right: 0; border-top: 1px dashed #9aa69d; }
+.area { position: absolute; left: 0; right: 0; }
+.area > button { position: absolute; top: 0; left: 8px; color: #26433a; border-color: #b8c4ba; background: #f1f5ef; padding: 1px 9px; font-size: 12px; }
+.missing { width: 100%; height: 100%; min-height: 24px; border: 1px dashed #9aa69d; color: #5a665e; font-size: 12px; padding: 4px 6px; }
+.t { line-height: normal; }
+.t p { margin: 0; white-space: pre-wrap; min-height: 1em; }
+.t a { color: inherit; }
+.t .inert { text-decoration: underline dotted; cursor: help; }
+.base { display: inline-block; width: 0; height: 0; }
+
+math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math; }
+math mi[data-n] { cursor: pointer; }
+math mi[data-n]:hover { color: #1c6446; text-decoration: underline; }
+math mfrac > * { math-style: normal; } /* Mathcad doesn't shrink nested fractions */
+/* Drawn here because fonts only have a few sizes of radical sign. */
+math mrow.root { border-top: 1px solid currentColor; padding: 2px 2px 1px .72em; margin: 3px 0 0 .05em;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' preserveAspectRatio='none'%3E%3Cpath d='M0 6.6L2.2 5.7L5.6 9.8L9.6 0' fill='none' stroke='black' stroke-width='1.1' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") left top / .68em 100% no-repeat; }
+math mtable.program { border-left: 1.5px solid currentColor; padding-left: .3em; }
+math mtable.program mtd { text-align: left; padding: .2em 0; }
+math mtable.m mtd { padding: .28em .4em; }
+
+#trace { position: fixed; bottom: 18px; left: calc(50% + 150px); transform: translateX(-50%); z-index: 5; width: max-content; max-width: calc(100vw - 340px); box-shadow: 0 2px 8px #0003; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px 6px 14px; background: var(--bar); border: 1px solid var(--line); border-radius: 4px; }
+#trace b { font: 600 17px Cambria, "Times New Roman", serif; }
+#notice { max-width: 34em; margin: 12vh auto; }
+#notice h1 { font-size: 22px; line-height: 1.25; margin: 0 0 10px; text-wrap: balance; }
+#notice p { margin: 0 0 14px; }
+#notice .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+@media (max-width: 800px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  #outlineToggle { display: block; }
+  nav { display: none; }
+  body.outline nav { display: flex; grid-row: 2; grid-column: 1; z-index: 10; }
+  main { grid-row: 2; grid-column: 1; padding: 12px 12px 72px; }
+  #trace { left: 50%; max-width: calc(100vw - 24px); }
+}
+@media print {
+  header, nav, #trace { display: none !important; }
+  body, main { display: block; height: auto; overflow: visible; padding: 0; background: none; }
+  #sheet { box-shadow: none; zoom: 1 !important; }
+}
+</style>
+</head>
+<body>
+<header>
+  <button id="outlineToggle" aria-expanded="false" aria-controls="nav">Contents</button>
+  <h1 id="name">Mathcad sheet reader</h1>
+  <select id="mode" aria-label="How equations are shown" hidden>
+    <option value="typeset">Equations typeset</option>
+    <option value="stored">Equations as Mathcad drew them</option>
+  </select>
+  <select id="zoom" aria-label="Zoom" hidden>
+    <option value="fit">Fit width</option><option value=".75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option>
+  </select>
+  <button id="sampleButton">Open the sample</button>
+  <button id="open" class="primary">Open a sheet…</button>
+  <input id="file" type="file" accept=".xmcd,.xmcdz,.xmct,.gz" hidden>
+</header>
+<nav id="nav" aria-label="Contents">
+  <div class="find">
+    <input id="search" type="search" placeholder="Find in this sheet" aria-label="Find in this sheet">
+    <button id="errorsOnly" aria-pressed="false" hidden></button>
+  </div>
+  <ul id="outline"></ul>
+</nav>
+<main id="main" tabindex="-1">
+  <div id="trace" role="status" hidden></div>
+  <div id="notice"></div>
+  <div id="sheet" hidden></div>
+</main>
+
+<script type="text/plain" id="sample">
+<?xml version="1.0" encoding="UTF-8"?>
+<worksheet version="3.0.3" xmlns="http://schemas.mathsoft.com/worksheet30" xmlns:ml="http://schemas.mathsoft.com/math30">
+<settings><presentation><textRendering><textStyles><textStyle name="Normal"><blockAttr margin-left="0" margin-right="0" text-indent="inherit" text-align="left"/><inlineAttr font-family="Arial" font-size="10" font-weight="normal" font-style="normal" underline="false" line-through="false"/></textStyle><textStyle name="Heading 1"><blockAttr margin-left="0" margin-right="0" text-indent="inherit" text-align="left"/><inlineAttr font-family="Arial" font-size="16" font-weight="bold" font-style="normal" underline="false" line-through="false"/></textStyle><textStyle name="Heading 2"><blockAttr margin-left="0" margin-right="0" text-indent="inherit" text-align="left"/><inlineAttr font-family="Arial" font-size="11" font-weight="bold" font-style="normal" underline="false" line-through="false"/></textStyle></textStyles></textRendering>
+<mathRendering equation-color="#000"><mathStyles><mathStyle name="Variables" font-family="Times New Roman" font-size="11"/></mathStyles><results><general precision="3" show-trailing-zeros="false" complex-threshold="10" zero-threshold="15" exponential-threshold="3"/></results></mathRendering>
+<pageModel page-width="612" page-height="792"><margins left="72" right="72" top="72" bottom="72"/></pageModel><colorModel background-color="#fff" default-highlight-color="#ffff80"/></presentation></settings>
+<regions>
+<region region-id="1" left="0" top="0" width="440" height="20" align-x="0" align-y="10" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Heading 1">RC low-pass filter</p></text></region>
+<region region-id="2" left="0" top="26" width="440" height="28" align-x="0" align-y="36" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Normal">Choose a resistor and capacitor for a cutoff near 1 kHz, then check the response, the <i>rms</i> output and the loading of the source.</p></text></region>
+<region region-id="3" left="0" top="68" width="200" height="14" align-x="0" align-y="78" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Heading 2">Components</p></text></region>
+<region region-id="4" left="12" top="90" width="120" height="16" align-x="12" align-y="101" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve">R</ml:id><ml:apply><ml:mult/><ml:real>1.6</ml:real><ml:id xml:space="preserve">kΩ</ml:id></ml:apply></ml:define></math></region>
+<region region-id="5" left="132" top="90" width="120" height="16" align-x="132" align-y="101" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve">C</ml:id><ml:apply><ml:mult/><ml:real>100</ml:real><ml:id xml:space="preserve">nF</ml:id></ml:apply></ml:define></math></region>
+<region region-id="6" left="12" top="122" width="120" height="30" align-x="12" align-y="140" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve" subscript="c">f</ml:id><ml:apply><ml:div/><ml:real>1</ml:real><ml:apply><ml:mult/><ml:real>2</ml:real><ml:id xml:space="preserve">π</ml:id><ml:id xml:space="preserve">R</ml:id><ml:id xml:space="preserve">C</ml:id></ml:apply></ml:apply></ml:define></math></region>
+<region region-id="7" left="132" top="122" width="120" height="16" align-x="132" align-y="140" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:id xml:space="preserve" subscript="c">f</ml:id><ml:result><ml:unitedValue><ml:real>994.718394324346</ml:real><u:unitMonomial xmlns:u="http://schemas.mathsoft.com/units10"><u:unitReference unit="hertz"/></u:unitMonomial></ml:unitedValue></ml:result></ml:eval></math></region>
+<region region-id="8" left="0" top="166" width="200" height="14" align-x="0" align-y="176" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Heading 2">Frequency response</p></text></region>
+<region region-id="9" left="12" top="198" width="120" height="44" align-x="12" align-y="210" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:function><ml:id xml:space="preserve">H</ml:id><ml:boundVars><ml:id xml:space="preserve">f</ml:id></ml:boundVars></ml:function><ml:apply><ml:div/><ml:real>1</ml:real><ml:apply><ml:sqrt/><ml:apply><ml:plus/><ml:real>1</ml:real><ml:apply><ml:pow/><ml:parens><ml:apply><ml:div/><ml:id xml:space="preserve">f</ml:id><ml:id xml:space="preserve" subscript="c">f</ml:id></ml:apply></ml:parens><ml:real>2</ml:real></ml:apply></ml:apply></ml:apply></ml:apply></ml:define></math></region>
+<region region-id="10" left="178" top="198" width="120" height="16" align-x="178" align-y="210" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:apply><ml:id xml:space="preserve">H</ml:id><ml:id xml:space="preserve" subscript="c">f</ml:id></ml:apply><ml:result><ml:real>0.7071067811865475</ml:real></ml:result></ml:eval></math></region>
+<region region-id="11" left="290" top="198" width="120" height="16" align-x="290" align-y="210" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:apply><ml:id xml:space="preserve">H</ml:id><ml:apply><ml:mult/><ml:real>10</ml:real><ml:id xml:space="preserve" subscript="c">f</ml:id></ml:apply></ml:apply><ml:result><ml:real>0.09950371902099892</ml:real></ml:result></ml:eval></math></region>
+<region region-id="12" left="12" top="252" width="248" height="150" align-x="12" align-y="262" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><plot disable-calc="false" item-idref="2"/><rendering item-idref="1"/></region>
+<region region-id="13" left="276" top="262" width="160" height="42" align-x="276" align-y="272" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Normal">The dashed line marks 1/√2. The response crosses it at the cutoff frequency.</p></text></region>
+<region region-id="14" left="276" top="326" width="120" height="32" align-x="276" align-y="344" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:function><ml:id xml:space="preserve">band</ml:id><ml:boundVars><ml:id xml:space="preserve">f</ml:id></ml:boundVars></ml:function><ml:program><ml:ifThen><ml:apply><ml:lessOrEqual/><ml:id xml:space="preserve">f</ml:id><ml:id xml:space="preserve" subscript="c">f</ml:id></ml:apply><ml:str xml:space="preserve">pass</ml:str></ml:ifThen><ml:otherwise><ml:str xml:space="preserve">stop</ml:str></ml:otherwise></ml:program></ml:define></math></region>
+<region region-id="15" left="276" top="370" width="120" height="16" align-x="276" align-y="381" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:apply><ml:id xml:space="preserve">band</ml:id><ml:apply><ml:mult/><ml:real>3</ml:real><ml:id xml:space="preserve">kHz</ml:id></ml:apply></ml:apply><ml:result><ml:str xml:space="preserve">stop</ml:str></ml:result></ml:eval></math></region>
+<region region-id="16" left="0" top="418" width="300" height="14" align-x="0" align-y="428" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Heading 2">Effective value of the input</p></text></region>
+<region region-id="17" left="12" top="440" width="120" height="16" align-x="12" align-y="451" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve">T</ml:id><ml:apply><ml:mult/><ml:real>1</ml:real><ml:id xml:space="preserve">ms</ml:id></ml:apply></ml:define></math></region>
+<region region-id="18" left="132" top="440" width="120" height="26" align-x="132" align-y="451" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:function><ml:id xml:space="preserve">v</ml:id><ml:boundVars><ml:id xml:space="preserve">t</ml:id></ml:boundVars></ml:function><ml:apply><ml:mult/><ml:real>5</ml:real><ml:id xml:space="preserve">V</ml:id><ml:apply><ml:id xml:space="preserve">sin</ml:id><ml:apply><ml:div/><ml:apply><ml:mult/><ml:real>2</ml:real><ml:id xml:space="preserve">π</ml:id><ml:id xml:space="preserve">t</ml:id></ml:apply><ml:id xml:space="preserve">T</ml:id></ml:apply></ml:apply></ml:apply></ml:define></math></region>
+<region region-id="19" left="12" top="486" width="120" height="40" align-x="12" align-y="506" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve" subscript="rms">V</ml:id><ml:apply><ml:sqrt/><ml:apply><ml:mult/><ml:apply><ml:div/><ml:real>1</ml:real><ml:id xml:space="preserve">T</ml:id></ml:apply><ml:apply><ml:integral/><ml:lambda><ml:boundVars><ml:id xml:space="preserve">t</ml:id></ml:boundVars><ml:apply><ml:pow/><ml:apply><ml:id xml:space="preserve">v</ml:id><ml:id xml:space="preserve">t</ml:id></ml:apply><ml:real>2</ml:real></ml:apply></ml:lambda><ml:bounds><ml:real>0</ml:real><ml:id xml:space="preserve">T</ml:id></ml:bounds></ml:apply></ml:apply></ml:apply></ml:define></math></region>
+<region region-id="20" left="178" top="486" width="120" height="16" align-x="178" align-y="506" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:id xml:space="preserve" subscript="rms">V</ml:id><ml:result><ml:unitedValue><ml:real>3.5355339059327373</ml:real><u:unitMonomial xmlns:u="http://schemas.mathsoft.com/units10"><u:unitReference unit="volt"/></u:unitMonomial></ml:unitedValue></ml:result></ml:eval></math></region>
+<region region-id="21" left="290" top="486" width="120" height="32" align-x="290" align-y="506" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false" error="This variable is undefined."><ml:define><ml:id xml:space="preserve">P</ml:id><ml:apply><ml:div/><ml:apply><ml:pow/><ml:id xml:space="preserve" subscript="rms">V</ml:id><ml:real>2</ml:real></ml:apply><ml:id xml:space="preserve" subscript="load">R</ml:id></ml:apply></ml:define></math></region>
+<region region-id="25" left="0" top="544" width="460" height="80" align-x="0" align-y="554" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><area is-collapsed="true" name="Mesh currents of the source network" show-name="true" show-border="true" show-icon="true" show-timestamp="false" allow-expand="true" is-locked="false" timestamp="" top-lock-id="90" bottom-lock-id="91"><region region-id="22" left="12" top="24" width="120" height="36" align-x="12" align-y="54" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve">Z</ml:id><ml:apply><ml:mult/><ml:matrix rows="2" cols="2"><ml:real>3</ml:real><ml:real>-1</ml:real><ml:real>-1</ml:real><ml:real>2</ml:real></ml:matrix><ml:id xml:space="preserve">kΩ</ml:id></ml:apply></ml:define></math></region><region region-id="23" left="150" top="24" width="120" height="36" align-x="150" align-y="54" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:define><ml:id xml:space="preserve">i</ml:id><ml:apply><ml:mult/><ml:apply><ml:pow/><ml:id xml:space="preserve">Z</ml:id><ml:real>-1</ml:real></ml:apply><ml:apply><ml:mult/><ml:matrix rows="2" cols="1"><ml:real>5</ml:real><ml:real>0</ml:real></ml:matrix><ml:id xml:space="preserve">V</ml:id></ml:apply></ml:apply></ml:define></math></region><region region-id="24" left="300" top="24" width="120" height="36" align-x="300" align-y="54" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><math optimize="false" disable-calc="false"><ml:eval><ml:id xml:space="preserve">i</ml:id><ml:result><ml:unitedValue><ml:matrix rows="2" cols="1"><ml:real>2.0</ml:real><ml:real>1.0</ml:real></ml:matrix><u:unitMonomial xmlns:u="http://schemas.mathsoft.com/units10"><u:unitReference unit="milliampere"/></u:unitMonomial></ml:unitedValue></ml:result></ml:eval></math></region></area></region>
+<region region-id="26" left="0" top="584" width="440" height="28" align-x="0" align-y="594" show-border="false" show-highlight="false" is-protected="true" z-order="0" background-color="inherit" tag=""><text use-page-width="false" push-down="false" lock-width="true"><p style="Normal"><b>Result.</b> The stored values are read from the sheet; this page displays them and does not recalculate.</p></text></region>
+</regions>
+<binaryContent><item item-id="1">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</item></binaryContent>
+</worksheet>
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PX = 96 / 72; // Mathcad positions are in points
+const kids = e => e ? [...e.children] : [];
+const kid = (e, name) => kids(e).find(k => k.localName === name);
+const num = (v, or = 0) => Number.isFinite(parseFloat(v)) ? parseFloat(v) : or;
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+
+/* ---------- Reading files ---------- */
+
+async function inflate(bytes, format) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))).arrayBuffer());
+}
+
+/** An .xmcdz is a zip holding the worksheet; returns the first entry that looks like one. */
+async function unzip(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error("The zip package is damaged.");
+  for (let i = 0, at = v.getUint32(end + 16, true); i < v.getUint16(end + 10, true); i++) {
+    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), local = v.getUint32(at + 42, true);
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    const raw = bytes.subarray(start, start + size);
+    const data = method === 8 ? await inflate(raw, "deflate-raw") : raw;
+    if (new TextDecoder().decode(data.subarray(0, 4000)).includes("<worksheet")) return data;
+    at += 46 + v.getUint16(at + 28, true) + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  throw new Error("There is no Mathcad 12–15 worksheet in it. Mathcad Prime files (.mcdx) can't be read here.");
+}
+
+async function readSheet(bytes) {
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await inflate(bytes, "gzip"); // a version from MathcadVCS's history
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) bytes = await unzip(bytes);
+  const text = new TextDecoder().decode(bytes);
+  if (!text.includes("<worksheet")) {
+    throw new Error(text.startsWith(".MCAD") ? "This is a sheet from Mathcad 11 or earlier (.mcd). Open it in Mathcad 15 and save it as .xmcd."
+      : "This isn't a Mathcad 12–15 worksheet. Mathcad Prime files (.mcdx) can't be read here either.");
+  }
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length || doc.documentElement.localName !== "worksheet")
+    throw new Error("The file is damaged: it isn't well-formed XML.");
+  return doc.documentElement;
+}
+
+/** Decodes the pictures the sheet refers to, into blob URLs. */
+async function readPictures(root, wanted) {
+  const urls = new Map();
+  await Promise.all(kids(kid(root, "binaryContent")).map(async item => {
+    const id = item.getAttribute("item-id");
+    if (!wanted.has(id)) return;
+    try {
+      let b = Uint8Array.from(atob(item.textContent.replace(/\s+/g, "")), c => c.charCodeAt(0));
+      if (item.getAttribute("content-encoding") === "gzip") b = await inflate(b, "gzip");
+      const type = b[0] === 0x89 && b[1] === 0x50 ? "image/png" : b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : null;
+      if (type) urls.set(id, URL.createObjectURL(new Blob([b], { type })));
+    } catch { /* shown as a missing picture */ }
+  }));
+  return urls;
+}
+
+/* ---------- Equations ---------- */
+
+const MML = "http://www.w3.org/1998/Math/MathML";
+function m(tag, ...children) {
+  const e = document.createElementNS(MML, tag);
+  for (const c of children) if (c != null) e.append(c);
+  return e;
+}
+const mo = (s, attrs = {}) => { const e = m("mo", s); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+const mi = s => { const e = m("mi", s); e.setAttribute("mathvariant", "normal"); return e; }; // Mathcad sets variables upright
+const row = (...c) => m("mrow", ...c);
+const gap = w => { const e = m("mspace"); e.setAttribute("width", w); return e; };
+
+const UNITS = { meter: "m", millimeter: "mm", centimeter: "cm", kilometer: "km", micrometer: "μm", micron: "μm", nanometer: "nm", inch: "in", foot: "ft", yard: "yd", mile: "mi",
+  second: "s", millisecond: "ms", microsecond: "μs", minute: "min", hour: "hr", day: "day", kilogram: "kg", gram: "gm", milligram: "mg", pound: "lb", pound_mass: "lb", slug: "slug",
+  newton: "N", kilonewton: "kN", pound_force: "lbf", kilopound_force: "kip", dyne: "dyne", pascal: "Pa", kilopascal: "kPa", megapascal: "MPa", gigapascal: "GPa", pound_per_square_inch: "psi",
+  atmosphere: "atm", bar: "bar", torr: "torr", joule: "J", kilojoule: "kJ", calorie: "cal", british_thermal_unit: "BTU", watt: "W", kilowatt: "kW", megawatt: "MW", horsepower: "hp",
+  ampere: "A", milliampere: "mA", microampere: "μA", volt: "V", millivolt: "mV", kilovolt: "kV", ohm: "Ω", kilohm: "kΩ", kiloohm: "kΩ", megohm: "MΩ", farad: "F", microfarad: "μF", nanofarad: "nF", picofarad: "pF",
+  henry: "H", millihenry: "mH", microhenry: "μH", tesla: "T", gauss: "G", weber: "Wb", coulomb: "C", siemens: "S", hertz: "Hz", kilohertz: "kHz", megahertz: "MHz", gigahertz: "GHz",
+  kelvin: "K", celsius: "°C", fahrenheit: "°F", rankine: "R", mole: "mol", candela: "cd", degree: "deg", radian: "rad", steradian: "sr", liter: "L", milliliter: "mL", gallon: "gal", percent: "%",
+  kip: "kip", kips_per_sq_inch: "ksi", kilometers_per_hour: "kph", miles_per_hour: "mph" };
+
+const P = { low: 0, assign: 1, or: 2, and: 3, cmp: 4, range: 5, add: 6, mul: 7, neg: 8, pow: 9, post: 10, atom: 11 };
+const INFIX = { plus: ["+", P.add], equal: ["=", P.cmp], notEqual: ["≠", P.cmp], lessThan: ["<", P.cmp], greaterThan: [">", P.cmp], lessOrEqual: ["≤", P.cmp],
+  greaterOrEqual: ["≥", P.cmp], and: ["∧", P.and], or: ["∨", P.or], xor: ["⊕", P.or], crossProduct: ["×", P.mul], minus: ["−", P.add] };
+const ASSIGN = { define: ":=", globalDefine: "≡", localDefine: "←" };
+const MAX_ROWS = 16, MAX_COLS = 12;
+
+/** Turns math30 XML into MathML, and into one line of text for the outline and search. */
+class Equation {
+  /** format: how results are shown; math: the region's <math>, which may hold a format of its own. */
+  constructor(format, math) { this.format = format; this.math = math; }
+
+  /** Is e an operator (an empty element), as opposed to a function expression? Returns its name. */
+  static op(e) { return e && !e.children.length && !e.textContent.trim() && e.localName !== "id" ? e.localName : null; }
+  static calculus(args) {
+    const [lambda, ...rest] = args;
+    if (lambda?.localName !== "lambda") return null;
+    const [vars, body] = kids(lambda);
+    if (vars?.localName !== "boundVars" || !body) return null;
+    const find = n => rest.find(r => r.localName === n);
+    return { vars, body, bounds: kids(find("bounds")), degree: kids(find("degree"))[0], rest };
+  }
+  static idName(e) { const s = e.getAttribute("subscript"); return e.textContent.trim() + (s ? "." + s : ""); }
+
+  prec(e) {
+    switch (e.localName) {
+      case "define": case "globalDefine": case "localDefine": case "eval": case "symEval": return P.assign;
+      case "range": return P.range;
+      case "sequence": case "ifThen": case "otherwise": case "return": return P.low;
+      case "unitedValue": return P.mul;
+      case "real": return e.textContent.trim().startsWith("-") ? P.neg : P.atom;
+      case "complex": return P.add;
+      case "apply": {
+        const op = Equation.op(e.children[0]), n = e.children.length - 1;
+        if (op === "minus" && n === 1 || op === "neg" || op === "not") return P.neg;
+        if (INFIX[op]) return INFIX[op][1];
+        if (["mult", "div", "derivative", "integral", "summation", "product", "limit", "vectorSum"].includes(op)) return P.mul;
+        if (op === "pow") return P.pow;
+        if (["absval", "determinant", "sqrt", "nthRoot", "vectorize", "conjugate"].includes(op)) return P.atom;
+        return P.post;
+      }
+    }
+    return P.atom;
+  }
+
+  /* ----- MathML ----- */
+
+  wrap(e, min) { return e && this.prec(e) < min ? this.group(this.ml(e)) : this.ml(e); }
+  /** Parentheses, or square brackets around something that has some already (except the ones of function calls). */
+  paren(...c) {
+    const has = selector => c.some(x => x?.matches(selector) || x?.querySelector(selector));
+    const [a, b] = has(".g") || !c[0]?.matches(".m") && has(".m") ? "[]" : "()", stretchy = String(has("mfrac, mtable, munder, munderover, msubsup, msup, .root, .g"));
+    return row(mo(a, { form: "prefix", stretchy }), ...c, mo(b, { form: "postfix", stretchy }));
+  }
+  group(...c) { const g = this.paren(...c); g.setAttribute("class", "g"); return g; }
+  list(items, sep = ",") { return row(...items.flatMap((k, i) => i ? [mo(sep), this.ml(k)] : [this.ml(k)])); }
+
+  ml(e) {
+    if (!e) return m("mtext", "■");
+    const k = kids(e);
+    if (ASSIGN[e.localName]) return row(this.ml(k[0]), mo(e.getAttribute("style") === "equal" ? "=" : ASSIGN[e.localName], { lspace: ".25em", rspace: ".25em" }), this.ml(k[1]));
+    switch (e.localName) {
+      case "id": {
+        const id = mi(e.textContent.trim()), sub = e.getAttribute("subscript");
+        id.dataset.n = Equation.idName(e);
+        return sub ? m("msub", id, m("mtext", sub)) : id;
+      }
+      case "real": return this.real(e);
+      case "imag": { const i = mi(e.getAttribute("symbol") || "i"); return /^-?1$/.test(e.textContent.trim()) ? row(e.textContent.includes("-") ? mo("−", { form: "prefix" }) : null, i) : row(this.real(e), i); }
+      case "mixed": return row(this.ml(kid(e, "whole")?.children[0]), gap(".15em"), m("mfrac", row(this.ml(kid(e, "numerator")?.children[0])), row(this.ml(kid(e, "denominator")?.children[0]))));
+      case "complex": return this.complex(k);
+      case "str": return m("mtext", `"${e.textContent}"`);
+      case "placeholder": return m("mtext", "■");
+      case "parens": return this.group(...k.map(x => this.ml(x)));
+      case "sequence": return this.list(k);
+      case "boundVars": return this.list(k);
+      case "function": return row(this.ml(k.find(x => x.localName !== "boundVars")), this.paren(this.list(kids(kid(e, "boundVars")))));
+      case "range": return row(this.ml(k[0]), mo(".."), this.ml(k[1]));
+      case "matrix": return this.matrix(e, k);
+      case "unitedValue": return row(this.ml(k[0]), mo("⋅", { lspace: ".08em", rspace: ".08em" }), this.unit(k[1]));
+      case "unitMonomial": return this.unit(e);
+      case "eval": {
+        const result = kid(e, "result"), over = kid(e, "unitOverride");
+        const shown = result ? new Equation(this.formatOf(e)).result(result) : null;
+        return row(this.ml(k.find(x => !["unitOverride", "result", "resultFormat"].includes(x.localName))), mo("="), shown,
+          over && result && !result.querySelector("*|unitedValue") ? row(mo("⋅"), this.ml(over.children[0])) : null);
+      }
+      case "symEval": {
+        const result = kid(e, "symResult"), command = kid(e, "command");
+        return row(this.ml(k.find(x => !["command", "symResult"].includes(x.localName))), command ? row(gap(".5em"), ...kids(command).map(x => this.ml(x))) : null,
+          mo("→"), result ? new Equation(null).ml(result.children[0]) : null);
+      }
+      case "program": return this.block(k);
+      case "ifThen": return this.statement(k[1], "if", this.ml(k[0]));
+      case "otherwise": return this.statement(k[0], "otherwise");
+      case "while": return this.loop(row(this.word("while"), this.ml(k[0])), k[1]);
+      case "for": return this.loop(row(this.word("for"), this.ml(k[0]), mo("∈"), this.ml(k[1])), k[2]);
+      case "return": return row(this.word("return"), ...k.map(x => this.ml(x)));
+      case "break": case "continue": return this.word(e.localName);
+      case "tryCatch": return row(this.ml(k[1]), gap(".4em"), this.word("on error"), this.ml(k[0])); // what is tried is stored first
+      case "apply": return this.apply(e, k[0], k.slice(1));
+      case "provenance": return this.ml(k[k.length - 1]);
+      case "lambda": return row(mo("λ"), this.list(kids(k[0])), mo("."), this.ml(k[1]));
+      case "result": case "symResult": return this.ml(k[0]);
+    }
+    return k.length ? row(mi(e.localName), this.paren(this.list(k))) : mi(e.textContent.trim() || e.localName);
+  }
+
+  word(s) { return row(m("mtext", s), gap(".35em")); }
+  block(statements) {
+    const t = m("mtable", ...statements.map(s => m("mtr", m("mtd", this.ml(s)))));
+    t.setAttribute("class", "program");
+    return t;
+  }
+  loop(head, body) {
+    const t = m("mtable", m("mtr", m("mtd", head)), m("mtr", m("mtd", gap("1em"), this.ml(body))));
+    t.setAttribute("class", "program");
+    t.style.border = "0"; t.style.paddingLeft = "0";
+    return t;
+  }
+  statement(body, word, condition) {
+    if (body?.localName === "program") return this.loop(row(this.word(word), condition), body);
+    return row(this.ml(body), gap(".5em"), this.word(word), condition);
+  }
+
+  root(e) {
+    const inside = row(this.ml(e));
+    inside.setAttribute("class", "root");
+    return inside;
+  }
+
+  apply(e, op, a) {
+    const name = Equation.op(op);
+    if (name === "minus" && a.length === 1 || name === "neg") return row(mo("−", { form: "prefix" }), this.wrap(a[0], P.neg));
+    if (INFIX[name] && a.length > 1) {
+      const [symbol, p] = INFIX[name];
+      return row(...a.flatMap((x, i) => i ? [mo(symbol), this.wrap(x, name === "minus" ? p + 1 : p)] : [this.wrap(x, p)]));
+    }
+    const calc = Equation.calculus(a);
+    switch (name) {
+      case "mult": {
+        const style = op.getAttribute("style");
+        const sign = () => style === "x" ? mo("×") : style === "thin-space" || style === "no-space" || style === "space" ? gap(".15em") : mo("⋅", { lspace: ".12em", rspace: ".12em" });
+        return row(...a.flatMap((x, i) => i ? [sign(), this.wrap(x, P.mul)] : [this.wrap(x, P.mul)]));
+      }
+      case "div": return op.getAttribute("inline") === "true" ? row(this.wrap(a[0], P.mul), mo("/"), this.wrap(a[1], P.pow)) : m("mfrac", row(this.ml(a[0])), row(this.ml(a[1])));
+      case "pow": return m("msup", row(this.wrap(a[0], P.post)), row(this.ml(a[1])));
+      case "sqrt": return this.root(a[0]);
+      case "nthRoot": return row(m("msup", m("mspace"), row(this.ml(a[0]))), gap("-.35em"), this.root(a[1]));
+      case "absval": case "determinant": return row(mo("|", { form: "prefix" }), this.ml(a[0]), mo("|", { form: "postfix" }));
+      case "factorial": return row(this.wrap(a[0], P.post), mo("!"));
+      case "not": return row(mo("¬"), this.wrap(a[0], P.neg));
+      case "transpose": return m("msup", row(this.wrap(a[0], P.post)), mi("T"));
+      case "conjugate": return m("mover", row(this.ml(a[0])), mo("¯", { stretchy: "true" }));
+      case "vectorize": return m("mover", row(this.ml(a[0])), mo("→", { stretchy: "true" }));
+      case "indexer": return m("msub", row(this.wrap(a[0], P.post)), this.list(a.slice(1)));
+      case "matcol": return m("msup", row(this.wrap(a[0], P.post)), row(mo("⟨"), this.ml(a[1]), mo("⟩")));
+      case "vectorSum": return row(mo("∑"), this.wrap(a[0], P.mul));
+      case "derivative": if (calc) {
+        const n = () => calc.degree ? this.ml(calc.degree) : null, d = x => n() ? m("msup", x, row(n())) : x;
+        return row(m("mfrac", d(mi("d")), row(mi("d"), d(row(this.ml(calc.vars))))), this.wrap(calc.body, P.mul));
+      } break;
+      case "integral": if (calc) {
+        const sign = mo("∫", { largeop: "true", stretchy: "false" });
+        return row(calc.bounds.length === 2 ? m("msubsup", sign, row(this.ml(calc.bounds[0])), row(this.ml(calc.bounds[1]))) : sign,
+          this.wrap(calc.body, P.mul), gap(".2em"), mi("d"), this.ml(calc.vars));
+      } break;
+      case "summation": case "product": if (calc) {
+        const sign = mo(name === "product" ? "∏" : "∑", { largeop: "true", movablelimits: "false" });
+        const under = calc.bounds.length ? row(this.ml(calc.vars), mo("="), this.ml(calc.bounds[0])) : row(this.ml(calc.vars));
+        return row(calc.bounds.length === 2 ? m("munderover", sign, under, row(this.ml(calc.bounds[1]))) : m("munder", sign, under), this.wrap(calc.body, P.mul));
+      } break;
+      case "limit": if (calc) {
+        const side = { left: "−", right: "+" }[op.getAttribute("direction")], to = this.ml(calc.rest[0]);
+        return row(m("munder", m("mtext", "lim"), row(this.ml(calc.vars), mo("→"), side ? m("msup", row(to), mo(side)) : to)), gap(".2em"), this.wrap(calc.body, P.mul));
+      } break;
+    }
+    const f = name ? mi(name) : this.wrap(op, P.post);
+    switch (e.getAttribute("fixity")) { // the user's own operators
+      case "infix": if (a.length === 2) return row(this.wrap(a[0], P.mul), gap(".3em"), f, gap(".3em"), this.wrap(a[1], P.mul)); break;
+      case "postfix": return row(this.wrap(a[0], P.mul), gap(".3em"), f);
+      case "prefix": return row(f, gap(".3em"), this.wrap(a[0], P.mul));
+    }
+    return row(f, this.paren(this.list(a)));
+  }
+
+  matrix(e, k) {
+    const rows = num(e.getAttribute("rows")), cols = num(e.getAttribute("cols"));
+    if (this.results && e.parentElement.localName === "matrix") return m("mtext", `{${rows},${cols}}`); // as Mathcad shows nested results
+    if (!rows || rows * cols !== k.length) return row(mo("("), this.list(k), mo(")"));
+    const R = Math.min(rows, MAX_ROWS), C = Math.min(cols, MAX_COLS), lines = [];
+    for (let i = 0; i < R; i++) {
+      const cells = [];
+      for (let j = 0; j < C; j++) cells.push(m("mtd", this.ml(k[j * rows + i]))); // stored column by column
+      if (C < cols) cells.push(m("mtd", mo("…")));
+      lines.push(m("mtr", ...cells));
+    }
+    if (R < rows) lines.push(m("mtr", m("mtd", mo("⋮"))));
+    const t = m("mtable", ...lines);
+    t.setAttribute("class", "m");
+    return this.paren(t); // square if an element has parentheses
+  }
+
+  unit(e) {
+    if (!e) return null;
+    const over = [], under = [];
+    for (const u of e.localName === "unitReference" ? [e] : kids(e)) {
+      const n = num(u.getAttribute("power-numerator"), 1), d = num(u.getAttribute("power-denominator"), 1);
+      const name = u.getAttribute("unit") || u.textContent.trim(), p = Math.abs(n);
+      const base = mi(UNITS[name] || name.replace(/_/g, " "));
+      (n < 0 ? under : over).push(p === 1 && d === 1 ? base : m("msup", base, m("mn", d === 1 ? String(p) : `${p}/${d}`)));
+    }
+    const join = us => row(...us.flatMap((u, i) => i ? [mo("⋅", { lspace: ".08em", rspace: ".08em" }), u] : [u]));
+    return under.length ? m("mfrac", over.length ? join(over) : m("mn", "1"), join(under)) : join(over);
+  }
+
+  /* ----- Results: stored in full precision, shown the way the sheet asks ----- */
+
+  formatOf(e) {
+    const f = kids(kid(e, "resultFormat") || kid(this.math, "resultFormat")).find(x => ["general", "decimal", "scientific"].includes(x.localName));
+    return f ? readFormat(f, this.format) : this.format || readFormat(null);
+  }
+  result(e) { this.results = true; return this.ml(e.children[0]); }
+
+  complex([re, im]) {
+    const [a, b] = [num(re?.textContent), num(im?.textContent)], cut = 10 ** -(this.format?.complexThreshold ?? 10);
+    if (this.results && Math.abs(b) < cut * Math.abs(a)) return this.real(re);
+    if (this.results && Math.abs(a) < cut * Math.abs(b)) return this.ml(im);
+    const minus = im.textContent.trim().startsWith("-"), clean = im.cloneNode(true);
+    if (minus) clean.textContent = im.textContent.trim().slice(1);
+    return row(this.real(re), mo(minus ? "−" : "+"), this.ml(clean));
+  }
+
+  real(e) {
+    const raw = e.textContent.trim(), suffix = { 16: "h", 8: "o", 2: "b" }[e.getAttribute("base")] || "";
+    const { minus, digits, exponent } = this.number(raw);
+    const n = exponent === null ? m("mn", digits + suffix) : row(m("mn", digits), mo("×", { lspace: ".15em", rspace: ".15em" }), m("msup", m("mn", "10"), m("mn", exponent.replace("-", "−"))));
+    return minus ? row(mo("−", { form: "prefix" }), n) : n;
+  }
+
+  number(raw) {
+    const minus = raw.startsWith("-"), abs = minus ? raw.slice(1) : raw, x = Number(abs), f = this.format;
+    const [mantissa, e] = abs.split(/e/i);
+    if (!this.results || !f || !Number.isFinite(x) || !abs) return { minus, digits: mantissa || "■", exponent: e === undefined ? null : String(Number(e)) };
+    if (x < 10 ** -f.zeroThreshold) return { minus: false, digits: "0", exponent: null };
+    const trim = s => f.trailingZeros || !s.includes(".") ? s : s.replace(/\.?0+$/, "");
+    const power = Math.floor(Math.log10(x) + 1e-12);
+    if (f.kind === "scientific" || f.kind === "general" && Math.abs(power) >= f.exponentialThreshold) {
+      const [d, p] = x.toExponential(f.precision).split("e");
+      return { minus, digits: trim(d), exponent: String(Number(p)) };
+    }
+    return { minus, digits: trim(x.toFixed(f.precision)), exponent: null };
+  }
+
+  /* ----- One line of text (the same notation as MathcadVCS's change list) ----- */
+
+  tw(e, min) { return e && this.prec(e) < min ? `(${this.text(e)})` : this.text(e); }
+  join(items, sep = ", ") { return items.map(x => this.text(x)).join(sep); }
+
+  text(e) {
+    if (!e) return "■";
+    const k = kids(e);
+    if (ASSIGN[e.localName]) return `${this.text(k[0])} ${ASSIGN[e.localName]} ${this.text(k[1])}`;
+    const num = () => { const { minus, digits, exponent } = this.number(e.textContent.trim()); return (minus ? "−" : "") + digits + (exponent === null ? "" : "×10^" + exponent); };
+    switch (e.localName) {
+      case "id": return Equation.idName(e);
+      case "real": return num();
+      case "imag": return num() + (e.getAttribute("symbol") || "i");
+      case "complex": return this.complex(k).textContent;
+      case "str": return `"${e.textContent}"`;
+      case "placeholder": return "■";
+      case "parens": return `(${this.join(k)})`;
+      case "sequence": case "boundVars": return this.join(k);
+      case "function": return `${this.text(k.find(x => x.localName !== "boundVars"))}(${this.join(kids(kid(e, "boundVars")))})`;
+      case "range": return this.join(k, "..");
+      case "matrix": {
+        const rows = +e.getAttribute("rows"), cols = +e.getAttribute("cols");
+        if (k.length > 12) return `[${rows}×${cols} matrix]`;
+        return rows * cols === k.length ? `[${Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => this.text(k[j * rows + i])).join(" ")).join("; ")}]` : `[${this.join(k, " ")}]`;
+      }
+      case "unitedValue": return this.join(k, " ");
+      case "unitMonomial": return kids(e).map(u => { const n = u.getAttribute("power-numerator"), d = u.getAttribute("power-denominator"), name = u.getAttribute("unit") || "";
+        return (UNITS[name] || name) + (n && n !== "1" ? "^" + n.replace("-", "−") + (d && d !== "1" ? "/" + d : "") : ""); }).join("·");
+      case "eval": { const r = kid(e, "result"), shown = new Equation(this.formatOf(e)); shown.results = true; return `${this.text(k[0])} = ${r ? shown.text(r.children[0]) : ""}`; }
+      case "symEval": return `${this.text(k[0])} → ${kid(e, "symResult") ? new Equation(null).text(kid(e, "symResult").children[0]) : ""}`;
+      case "program": return `{ ${this.join(k, "; ")} }`;
+      case "ifThen": return `${this.text(k[1])} if ${this.text(k[0])}`;
+      case "otherwise": return `${this.text(k[0])} otherwise`;
+      case "for": return `for ${this.text(k[0])} ∈ ${this.text(k[1])} ${this.text(k[2])}`;
+      case "while": return `while ${this.text(k[0])} ${this.text(k[1])}`;
+      case "return": return `return ${this.join(k)}`;
+      case "break": case "continue": return e.localName;
+      case "provenance": return this.text(k[k.length - 1]);
+      case "apply": break;
+      default: return k.length ? `${e.localName}(${this.join(k)})` : e.textContent.trim() || e.localName;
+    }
+    const [op, ...a] = k, name = Equation.op(op);
+    if (name === "neg" || name === "minus" && a.length === 1) return "−" + this.tw(a[0], P.neg);
+    if (INFIX[name]) return a.map((x, i) => this.tw(x, INFIX[name][1] + (name === "minus" && i ? 1 : 0))).join(` ${INFIX[name][0]} `);
+    const c = Equation.calculus(a);
+    switch (name) {
+      case "mult": return a.map(x => this.tw(x, P.mul)).join("·");
+      case "div": return `${this.tw(a[0], P.mul)}/${this.tw(a[1], P.neg)}`;
+      case "pow": return `${this.tw(a[0], P.post)}^${this.tw(a[1], P.pow)}`;
+      case "sqrt": return "√" + this.tw(a[0], P.atom);
+      case "absval": case "determinant": return `|${this.text(a[0])}|`;
+      case "factorial": return this.tw(a[0], P.post) + "!";
+      case "transpose": return this.tw(a[0], P.post) + "ᵀ";
+      case "indexer": return `${this.tw(a[0], P.post)}[${this.join(a.slice(1))}]`;
+      case "matcol": return `${this.tw(a[0], P.post)}<${this.text(a[1])}>`;
+      case "vectorSum": return "Σ" + this.tw(a[0], P.mul);
+      case "derivative": if (c) { const n = c.degree ? "^" + this.text(c.degree) : ""; return `d${n}/d${this.text(c.vars)}${n} ${this.tw(c.body, P.mul)}`; } break;
+      case "integral": if (c) return `∫${c.bounds.length === 2 ? `(${this.join(c.bounds, "..")})` : ""} ${this.tw(c.body, P.mul)} d${this.text(c.vars)}`; break;
+      case "summation": case "product": if (c) return `${name === "product" ? "∏" : "Σ"}(${this.text(c.vars)}${c.bounds.length === 2 ? "=" + this.join(c.bounds, "..") : ""}) ${this.tw(c.body, P.mul)}`; break;
+      case "limit": if (c) return `lim(${this.text(c.vars)}→${this.text(c.rest[0])}) ${this.tw(c.body, P.mul)}`; break;
+    }
+    return `${name || this.tw(op, P.post)}(${this.join(a)})`;
+  }
+}
+
+function readFormat(e, base) {
+  const get = (name, or) => e?.getAttribute(name) ?? or;
+  return {
+    kind: e?.localName || base?.kind || "general",
+    precision: Math.min(num(get("precision"), base?.precision ?? 3), 17),
+    trailingZeros: get("show-trailing-zeros", String(base?.trailingZeros ?? false)) === "true",
+    zeroThreshold: num(get("zero-threshold"), base?.zeroThreshold ?? 15),
+    complexThreshold: num(get("complex-threshold"), base?.complexThreshold ?? 10),
+    exponentialThreshold: num(get("exponential-threshold"), base?.exponentialThreshold ?? 3),
+  };
+}
+
+/* ---------- The sheet ---------- */
+
+const SYMBOL = Object.fromEntries([..."abgdezhqiklmnxoprstufcyw"].map((c, i) => [c, "αβγδεζηθικλμνξοπρστυφχψω"[i]])
+  .concat([..."GDQLXPSFYW"].map((c, i) => [c, "ΓΔΘΛΞΠΣΦΨΩ"[i]]), [["\u00b7", "•"], ["\u00b0", "°"], ["\u00b1", "±"], ["\u00b3", "≥"], ["\u00a3", "≤"], ["\u00b9", "≠"], ["\u00ae", "→"], ["\u00d6", "√"], ["\u00a5", "∞"]]));
+const COLOR = /^(#[0-9a-f]{3,8}|[a-z]{3,20})$/i;
+
+class Sheet {
+  constructor(root) {
+    this.root = root;
+    this.items = []; // { kind, node, box, text, defines, uses, error }
+    const find = (...path) => path.reduce((e, name) => kid(e, name), root);
+    const math = find("settings", "presentation", "mathRendering");
+    this.format = readFormat(kid(kid(math, "results"), "general"));
+    const variables = kids(kid(math, "mathStyles")).find(s => s.getAttribute("name") === "Variables");
+    this.mathSize = num(variables?.getAttribute("font-size"), 10);
+    this.mathColor = math?.getAttribute("equation-color");
+    this.styles = new Map(kids(find("settings", "presentation", "textRendering", "textStyles")).map(s => [s.getAttribute("name"), s]));
+    const colors = find("settings", "presentation", "colorModel"), page = find("settings", "presentation", "pageModel");
+    this.highlight = colors?.getAttribute("default-highlight-color") || "#ffff80";
+    this.background = colors?.getAttribute("background-color");
+    const margins = kid(page, "margins");
+    this.pageWidth = num(page?.getAttribute("page-width"), 612) - num(margins?.getAttribute("left"), 72) - num(margins?.getAttribute("right"), 72);
+    this.title = kid(find("metadata", "userData"), "title")?.textContent.trim();
+    this.regions = find("regions");
+  }
+
+  async load() {
+    const wanted = new Set([...this.regions?.getElementsByTagName("*") ?? []].filter(e => ["rendering", "png", "jpg"].includes(e.localName)).map(e => e.getAttribute("item-idref")));
+    this.pictures = await readPictures(this.root, wanted);
+    return this;
+  }
+  dispose() { for (const url of this.pictures.values()) URL.revokeObjectURL(url); }
+
+  render(host) {
+    const { right, bottom } = this.place(kids(this.regions), host);
+    host.style.width = Math.max(this.pageWidth, right) * PX + 48 + "px";
+    this.bottom = bottom;
+    if (COLOR.test(this.background || "")) host.style.backgroundColor = this.background;
+  }
+
+  /** Puts regions into host at their stored places; returns how far they reach, in points. */
+  place(regions, host) {
+    let right = 0, bottom = 0;
+    for (const r of regions) {
+      if (r.localName !== "region") continue;
+      const box = Object.fromEntries(["left", "top", "width", "height"].map(k => [k, num(r.getAttribute(k))]));
+      const content = kids(r).find(e => !["metadata", "indexes", "rendering", "link"].includes(e.localName));
+      if (!content) continue;
+      if (content.localName === "pageBreak") {
+        const line = el("div", { className: "break", title: "Page break" });
+        line.style.top = box.top * PX + 16 + "px";
+        line.dataset.top = box.top;
+        host.append(line);
+        continue;
+      }
+      if (content.localName === "area") { bottom = Math.max(bottom, box.top + 24, this.area(content, box, host)); continue; }
+      const node = this.region(r, content, box);
+      node.style.left = box.left * PX + 24 + "px";
+      node.style.top = box.top * PX + 16 + "px";
+      node.dataset.top = box.top;
+      host.append(node);
+      if (box.width < 3000) right = Math.max(right, box.left + box.width);
+      bottom = Math.max(bottom, box.top + box.height);
+    }
+    return { right, bottom };
+  }
+
+  /** A collapsible area. Its regions are placed relative to it, and opening it pushes the rest of the page down. */
+  area(content, box, host) {
+    const name = content.getAttribute("name") || "Area", locked = content.getAttribute("is-locked") === "true";
+    const inner = el("div"), node = el("div", { className: "area" }), button = el("button");
+    inner.style.position = "absolute"; inner.style.inset = "0 auto auto 0";
+    const { bottom } = this.place(kids(content), inner);
+    node.style.top = box.top * PX + 16 + "px";
+    node.dataset.top = box.top;
+    const open = content.getAttribute("is-collapsed") !== "true";
+    const state = { node, height: bottom, open, wasOpen: open };
+    const set = value => {
+      state.open = value;
+      inner.hidden = !value;
+      button.textContent = `${value ? "▾" : "▸"} ${name}${locked ? " (locked in Mathcad)" : ""}`;
+      button.setAttribute("aria-expanded", value);
+    };
+    button.onclick = () => { set(!state.open); this.reflow(); };
+    state.show = () => { if (!state.open) { set(true); this.reflow(); } };
+    node.area = state;
+    set(open);
+    node.append(inner, button);
+    host.append(node);
+    return box.top + (open ? bottom : 24);
+  }
+
+  /** Moves everything below an area that was opened or closed since the sheet was saved. */
+  reflow() {
+    const host = this.host;
+    const nodes = [...host.children].filter(n => n.dataset.top !== undefined).sort((a, b) => a.dataset.top - b.dataset.top);
+    let shift = 0;
+    for (const n of nodes) {
+      n.style.top = (+n.dataset.top + shift) * PX + 16 + "px";
+      if (n.area && n.area.open !== n.area.wasOpen) shift += (n.area.open ? 1 : -1) * n.area.height;
+    }
+    host.style.height = (this.bottom + shift) * PX + 64 + "px";
+  }
+
+  region(r, content, box) {
+    const node = el("div", { className: "r" }), kind = content.localName;
+    const color = r.getAttribute("background-color");
+    if (r.getAttribute("show-border") === "true") node.classList.add("bordered");
+    if (r.getAttribute("show-highlight") === "true") node.style.backgroundColor = COLOR.test(color || "") && color !== "inherit" ? color : this.highlight;
+    const item = { kind, node, box, defines: [], uses: [], text: "", error: null };
+    this.items.push(item);
+    if (kind === "math") this.math(r, content, node, item);
+    else if (kind === "text") {
+      node.classList.add("t");
+      node.style.width = (box.width + 2) * PX + "px";
+      for (const p of kids(content)) node.append(this.paragraph(p, item));
+      item.text = node.innerText || node.textContent;
+      item.text = item.text.replace(/\s+/g, " ").trim();
+      item.heading = kids(content).some(p => /^(title|subtitle|heading)/i.test(p.getAttribute("style") || ""));
+    } else this.object(r, content, box, node, item);
+    return node;
+  }
+
+  math(r, content, node, item) {
+    const expression = content.children[0], eq = new Equation(this.format, content);
+    node.classList.add("math");
+    item.eq = expression;
+    item.text = eq.text(expression);
+    this.names(expression, item);
+    item.error = content.getAttribute("error") || null;
+    if (item.error) { node.classList.add("bad"); node.title = item.error; }
+    if (content.getAttribute("disable-calc") === "true") { node.classList.add("off"); node.title = "Disabled in the sheet"; }
+    const drawn = m("math", eq.ml(expression));
+    drawn.setAttribute("display", "block");
+    drawn.style.display = "inline math"; drawn.style.mathStyle = "normal";
+    drawn.style.fontSize = this.mathSize * PX + "px";
+    if (COLOR.test(this.mathColor || "")) drawn.style.color = this.mathColor;
+    const base = el("span", { className: "base" });
+    node.append(drawn, base);
+    item.base = base;
+    item.anchor = num(r.getAttribute("align-y")) - num(r.getAttribute("top")); // Mathcad's baseline, below the region's top
+    const url = this.pictures.get(kid(r, "rendering")?.getAttribute("item-idref"));
+    if (url) {
+      item.picture = el("img", { src: url, alt: item.text, hidden: true });
+      item.picture.style.width = num(r.getAttribute("width")) * PX + "px";
+      node.append(item.picture);
+      item.drawn = drawn;
+      // Some sheets leave results out; Mathcad's picture still shows them.
+      const result = kid(expression, "result"), grid = result?.getElementsByTagNameNS("*", "matrix")[0];
+      item.pictureOnly = expression?.localName === "eval" && !result
+        || num(grid?.getAttribute("rows")) > 9 || num(grid?.getAttribute("cols")) > 9; // Mathcad scrolls these in a table
+      if (item.pictureOnly && !node.title) node.title = "Shown as Mathcad drew it";
+    }
+  }
+
+  /** Which names a region defines and uses; a function's own parameters are neither. */
+  names(e, item) {
+    const ids = x => x ? (x.localName === "id" ? [x] : [...x.getElementsByTagName("*")].filter(y => y.localName === "id")).map(Equation.idName) : [];
+    if (e?.localName === "define" || e?.localName === "globalDefine") {
+      const params = new Set(kids(kid(e.children[0], "boundVars")).flatMap(ids));
+      const target = e.children[0]?.localName === "apply" ? e.children[0].children[1] : e.children[0];
+      item.defines = ids(target).filter(n => !params.has(n));
+      item.uses = [...new Set(ids(e.children[1]))].filter(n => !params.has(n));
+    } else item.uses = [...new Set(ids(e))];
+  }
+
+  object(r, content, box, node, item) {
+    const raster = kids(content).find(e => e.localName === "png" || e.localName === "jpg") || (content.localName === "png" ? content : null);
+    const url = this.pictures.get(raster?.getAttribute("item-idref")) || this.pictures.get(kid(r, "rendering")?.getAttribute("item-idref"));
+    const inputs = kid(content, "inputs"), shown = inputs ? kids(inputs).map(e => new Equation(null).text(e)).join(", ") : "";
+    if (inputs) this.names(inputs, item);
+    item.defines = kids(kid(content, "outputs")).flatMap(e => e.localName === "id" ? [Equation.idName(e)] : [...e.getElementsByTagName("*")].filter(x => x.localName === "id").map(Equation.idName));
+    const is3D = /013500e0-1122|62e334b8-fdda/i.test(content.getAttribute("clsid-buddy") || content.getAttribute("clsid") || "");
+    const what = is3D ? "3D plot" : { plot: "Plot", component: "Component", ole: "Embedded object", reference: "Reference to another sheet" }[content.localName] || "Picture";
+    item.text = what + (shown ? `: ${shown}` : "");
+    node.style.width = box.width * PX + "px";
+    if (url) {
+      const img = el("img", { src: url, alt: item.text });
+      img.style.width = "100%";
+      node.append(img);
+    } else {
+      node.style.height = box.height * PX + "px";
+      node.append(el("div", { className: "missing", textContent: `${item.text}. The sheet has no picture of it that a browser can show.` }));
+    }
+  }
+
+  /* ----- Text regions ----- */
+
+  styleOf(name, tag, seen = 0) {
+    const s = this.styles.get(name);
+    if (!s || seen > 8) return {};
+    const own = Object.fromEntries([...kid(s, tag)?.attributes ?? []].filter(a => a.value !== "inherit").map(a => [a.name, a.value]));
+    return { ...this.styleOf(s.getAttribute("base-style"), tag, seen + 1), ...own };
+  }
+  look(node, a) {
+    const s = node.style;
+    if (a["font-family"]) s.fontFamily = `"${a["font-family"].replace(/["\\;{}]/g, "")}", Arial, sans-serif`;
+    if (a["font-size"]) s.fontSize = num(a["font-size"], 10) * PX + "px";
+    if (a["font-weight"]) s.fontWeight = a["font-weight"];
+    if (a["font-style"]) s.fontStyle = a["font-style"];
+    if (a.color && COLOR.test(a.color)) s.color = a.color;
+    const lines = [a.underline === "true" && "underline", a["line-through"] === "true" && "line-through"].filter(Boolean);
+    if (lines.length) s.textDecoration = lines.join(" ");
+    else if (a.underline === "false" && a["line-through"] !== "true") s.textDecoration = "none";
+  }
+
+  paragraph(p, item) {
+    const node = el("p"), name = p.getAttribute("style") || "Normal";
+    if (p.localName !== "p") return this.inline(p, item);
+    this.look(node, { "font-size": "10", "font-family": "Arial", ...this.styleOf(name, "inlineAttr") });
+    const block = { ...this.styleOf(name, "blockAttr"), ...Object.fromEntries([...p.attributes].filter(a => a.value !== "inherit").map(a => [a.name, a.value])) };
+    node.style.marginLeft = num(block["margin-left"]) * PX + "px";
+    node.style.marginRight = num(block["margin-right"]) * PX + "px";
+    node.style.textIndent = num(block["text-indent"]) * PX + "px";
+    if (["left", "right", "center", "justify"].includes(block["text-align"])) node.style.textAlign = block["text-align"];
+    if (block["list-style-type"] && block["list-style-type"] !== "none") node.append("• ");
+    this.children(p, node, item);
+    return node;
+  }
+  children(from, to, item, symbol = false) {
+    for (const c of from.childNodes) {
+      if (c.nodeType === 3) {
+        // Line breaks and indentation in the XML aren't part of the text.
+        const s = c.data.replace(/\s*[\r\n\t]\s*/g, m => /^ | $/.test(m) ? " " : "");
+        to.append(symbol ? [...s].map(x => SYMBOL[x] || x).join("") : s);
+      } else if (c.nodeType === 1) to.append(this.inline(c, item, symbol));
+    }
+  }
+  inline(e, item, symbol = false) {
+    const a = name => e.getAttribute(name);
+    let node = el("span");
+    switch (e.localName) {
+      case "b": node = el("b"); break;
+      case "i": node = el("i"); break;
+      case "u": node = el("u"); break;
+      case "sub": node = el("sub"); break;
+      case "sup": node = el("sup"); break;
+      case "br": return el("br");
+      case "sp": return document.createTextNode("\u00a0".repeat(Math.min(num(a("count"), 1), 200)));
+      case "tab": return document.createTextNode("\u2003\u2003");
+      case "f": symbol = a("family") ? /^symbol$/i.test(a("family")) : symbol; this.look(node, { "font-family": symbol ? "" : a("family"), "font-size": a("size") }); break;
+      case "c": this.look(node, { color: a("val") }); break;
+      case "inlineAttr": this.look(node, Object.fromEntries([...e.attributes].map(x => [x.name, x.value]))); break;
+      case "link": {
+        const href = a("href") || "";
+        if (/^https?:\/\//i.test(href)) node = el("a", { href, target: "_blank", rel: "noopener noreferrer", title: href });
+        else { node.className = "inert"; node.title = `Links to ${href}, which this reader can't open`; }
+        break;
+      }
+      case "region": {
+        const math = kid(e, "math"), url = this.pictures.get(kid(e, "rendering")?.getAttribute("item-idref"));
+        if (math) {
+          const eq = new Equation(this.format, math), drawn = m("math", eq.ml(math.children[0])), own = { defines: [], uses: [] };
+          drawn.style.fontSize = this.mathSize * PX + "px";
+          this.names(math.children[0], own);
+          item.defines.push(...own.defines);
+          item.uses.push(...own.uses);
+          node.className = "inline";
+          node.append(drawn);
+        } else if (url) { node = el("img", { src: url, alt: "" }); node.style.width = num(a("width")) * PX + "px"; node.style.display = "inline"; }
+        return node;
+      }
+    }
+    this.children(e, node, item, symbol);
+    return node;
+  }
+
+  /** Lines equations up on Mathcad's baselines (ours are typeset with other heights), in closed areas too. */
+  align() {
+    const closed = [...this.host.querySelectorAll(".area > div")].filter(d => d.hidden);
+    for (const d of closed) d.hidden = false;
+    this.fitText();
+    for (const i of this.items) {
+      // Mathcad draws some vectors as a table; its picture is much narrower than ours then.
+      if (i.showing === "typeset" && i.eq.querySelector("matrix, sequence")
+        && i.node.offsetWidth > 1.6 * parseFloat(i.picture.style.width)) this.usePicture(i, true);
+    }
+    const math = this.items.filter(i => i.base), lifts = math.map(i => i.showing === "stored" ? 0 : i.anchor * PX - i.base.offsetTop);
+    math.forEach((i, k) => i.node.style.marginTop = lifts[k] + "px");
+    for (const d of closed) d.hidden = true;
+    this.reflow();
+  }
+
+  /** Browser fonts run a little wider than Mathcad's: widens text that wraps onto more lines than it did there. */
+  fitText() {
+    for (const factor of this.fitted ? [] : [1.04, 1.08, 1.14, 1.2]) {
+      const tall = this.items.filter(i => i.kind === "text" && i.node.offsetHeight > i.box.height * PX * 1.12 + 3);
+      for (const i of tall) i.node.style.width = (i.box.width * factor + 2) * PX + "px";
+    }
+    this.fitted = true;
+  }
+
+  usePicture(i, picture) {
+    i.showing = picture ? "stored" : "typeset";
+    i.picture.hidden = !picture;
+    i.base.hidden = picture; // its line would push the picture down
+    i.drawn.style.display = picture ? "none" : "inline math";
+  }
+}
+
+/* ---------- The page ---------- */
+
+let sheet = null, current = null;
+
+function notice(title, text, sample = true) {
+  $("notice").replaceChildren(el("h1", { textContent: title }), el("p", { textContent: text }),
+    el("div", { className: "actions" }, el("button", { className: "primary", textContent: "Open a sheet…", onclick: () => $("file").click() }),
+      ...sample ? [el("button", { textContent: "Open the sample", onclick: openSample })] : []));
+  $("notice").hidden = false;
+}
+
+async function open(bytes, name) {
+  let next;
+  try { next = await new Sheet(await readSheet(bytes)).load(); }
+  catch (error) {
+    sheet?.dispose();
+    sheet = null;
+    show(name);
+    notice(`${name} couldn't be opened`, error instanceof TypeError ? "The file is damaged or cut short." : error.message);
+    return;
+  }
+  sheet?.dispose();
+  sheet = next;
+  show(name);
+}
+
+function show(name) {
+  const host = $("sheet");
+  host.replaceChildren();
+  host.removeAttribute("style");
+  for (const id of ["sheet", "zoom"]) $(id).hidden = !sheet;
+  $("mode").hidden = true;
+  $("notice").hidden = !!sheet;
+  $("errorsOnly").setAttribute("aria-pressed", "false");
+  $("search").value = "";
+  trace(null);
+  current = null;
+  document.title = `${name} – Mathcad sheet reader`;
+  $("name").replaceChildren(name);
+  if (sheet) {
+    sheet.host = host;
+    sheet.render(host);
+    const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+    const errors = sheet.items.filter(i => i.error).length;
+    $("name").append(el("small", { textContent: count(sheet.items.filter(i => i.kind === "math").length, "equation") }));
+    $("errorsOnly").hidden = !errors;
+    $("errorsOnly").textContent = count(errors, "equation error");
+    $("mode").hidden = !sheet.items.some(i => i.picture);
+    setMode();
+    setZoom();
+    $("main").scrollTo(0, 0);
+  } else $("errorsOnly").hidden = true;
+  outline();
+}
+
+function outline() {
+  const query = $("search").value.trim().toLowerCase(), errors = $("errorsOnly").getAttribute("aria-pressed") === "true";
+  const top = i => { let y = 0; for (let n = i.node; n && n !== $("sheet"); n = n.parentElement) y += +(n.dataset.top || 0); return y; };
+  const found = (sheet?.items ?? []).filter(i => i.text && (!errors || i.error) && (!query || i.text.toLowerCase().includes(query)))
+    .map(i => [top(i), i]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+  $("outline").replaceChildren(...found.map(i => {
+    const b = el("button", { textContent: i.text.slice(0, 300), title: i.error ? `${i.error}\n${i.text}` : i.text.slice(0, 600) });
+    b.className = `${i.kind === "math" ? "math" : i.heading ? "heading" : i.kind === "text" ? "text" : "object"}${i.error ? " bad" : ""}${i === current ? " now" : ""}`;
+    b.onclick = () => go(i);
+    i.entry = b;
+    return el("li", {}, b);
+  }));
+  if (sheet && !found.length) $("outline").append(el("li", { className: "none", textContent: query ? `Nothing in this sheet contains “${$("search").value.trim()}”.` : "This sheet is empty." }));
+}
+
+function go(item) {
+  current?.node.classList.remove("target");
+  current?.entry?.classList.remove("now");
+  current = item;
+  for (let n = item.node.parentElement; n && n !== $("sheet"); n = n.parentElement) n.area?.show();
+  item.node.classList.add("target");
+  item.entry?.classList.add("now");
+  document.body.classList.remove("outline");
+  $("outlineToggle").setAttribute("aria-expanded", "false");
+  item.node.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
+/** Marks where a name is defined and used. */
+function trace(name) {
+  for (const n of document.querySelectorAll(".isdef, .isuse")) n.classList.remove("isdef", "isuse");
+  $("trace").hidden = !name;
+  if (!name) return;
+  const defs = sheet.items.filter(i => i.defines.includes(name)), uses = sheet.items.filter(i => i.uses.includes(name) && !defs.includes(i));
+  defs.forEach(i => i.node.classList.add("isdef"));
+  uses.forEach(i => i.node.classList.add("isuse"));
+  let at = -1;
+  const cycle = (label, items) => {
+    if (!items.length) return el("span", { textContent: label });
+    return el("button", { textContent: label, onclick: () => go(items[at = (at + 1) % items.length]) });
+  };
+  const [d, u] = [defs.length, uses.length];
+  $("trace").replaceChildren(el("b", { textContent: name }),
+    cycle(d ? `Defined ${d === 1 ? "once" : `${d} times`}` : "Not defined here: built in, or a function's parameter", defs), cycle(u ? `Used in ${u} ${u === 1 ? "place" : "places"}` : "Not used", uses),
+    el("button", { textContent: "Clear", onclick: () => trace(null) }));
+}
+
+function setMode() {
+  const stored = $("mode").value === "stored";
+  for (const i of sheet?.items ?? []) {
+    if (!i.picture) continue;
+    sheet.usePicture(i, stored || i.pictureOnly);
+  }
+  sheet?.align();
+}
+function setZoom() {
+  const v = $("zoom").value, width = parseFloat($("sheet").style.width);
+  $("sheet").style.zoom = v === "fit" ? Math.min(2, ($("main").clientWidth - 48) / width) : v;
+}
+
+async function openSample() {
+  await open(new TextEncoder().encode($("sample").textContent.trim()), "RC low-pass filter (sample)");
+}
+async function openFile(file) { if (file) await open(new Uint8Array(await file.arrayBuffer()), file.name); }
+
+$("open").onclick = () => $("file").click();
+$("file").onchange = async e => { await openFile(e.target.files[0]); e.target.value = ""; };
+$("sampleButton").onclick = openSample;
+$("mode").onchange = setMode;
+$("zoom").onchange = setZoom;
+$("search").oninput = outline;
+$("errorsOnly").onclick = e => { e.target.setAttribute("aria-pressed", e.target.getAttribute("aria-pressed") !== "true"); outline(); };
+$("outlineToggle").onclick = e => e.target.setAttribute("aria-expanded", document.body.classList.toggle("outline"));
+$("sheet").onclick = e => { const id = e.target.closest?.("[data-n]"); if (id) trace(id.dataset.n); };
+addEventListener("resize", () => { if ($("zoom").value === "fit") setZoom(); });
+addEventListener("keydown", e => {
+  if (e.key === "Escape") trace(null);
+  if (e.key === "/" && !/^(INPUT|SELECT)$/.test(document.activeElement.tagName)) { e.preventDefault(); $("search").focus(); }
+});
+addEventListener("dragover", e => { e.preventDefault(); $("main").classList.add("drop"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) $("main").classList.remove("drop"); });
+addEventListener("drop", e => { e.preventDefault(); $("main").classList.remove("drop"); openFile(e.dataTransfer.files[0]); });
+
+if (innerWidth < 800) $("zoom").value = "fit";
+notice("Read a Mathcad 15 sheet without Mathcad", "Open an .xmcd or .xmcdz file, or drop one here. The sheet is read in this browser tab and is never uploaded. You can search it, see its equation errors, and click a variable to see where it is defined and used.");
+</script>
+</body>
+</html>
