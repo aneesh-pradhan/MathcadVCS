@@ -315,6 +315,8 @@ internal sealed class SnapshotService : IDisposable
         var ext = ws.IsUntitled ? ".xmcd" : Path.GetExtension(ws.FullName).ToLowerInvariant();
         if (ext is not (".xmcd" or ".xmcdz")) ext = ".xmcd"; // legacy .mcd sheets are snapshotted in XML form
         var staging = Path.Combine(_stagingDir, $"{Guid.NewGuid():N}{ext}");
+        // Mathcad keeps the copy it wrote last open until it saves again, so deleting it below usually fails.
+        CleanStaging();
         try
         {
             var stillUnsaved = bridge.SaveCopy(ws, staging);
