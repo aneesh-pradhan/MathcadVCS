@@ -24,6 +24,9 @@ public sealed record DiffRegion(string Kind, string Display, string Key, double 
 
     /// <summary>The names a definition, component or plot uses, or null if a plot's expressions can't be read.</summary>
     public IReadOnlyCollection<string>? Uses { get; init; } = [];
+
+    /// <summary>For equations and text: a hash of Mathcad's stored picture of the region, or null if it has none.</summary>
+    public string? DrawingHash { get; init; }
 }
 
 /// <summary>
@@ -99,7 +102,9 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
 /// Compares two Mathcad 14/15 XML worksheets region by region and reports which equations and text were added, removed,
 /// changed or moved. Regions are paired by identical content first (anywhere on the page), then by what an equation
 /// defines, then by position. Region ids are not used: save-free snapshots and Mathcad renumber them.
-/// A plot whose own definition is the same still counts as changed if its data did (see <see cref="AffectedNames"/>).
+/// A plot whose own definition is the same still counts as changed if its data did: its stored picture differs, and
+/// either both sheets were drawn by the same Mathcad (see <see cref="SameRenderer"/>) or something the plot uses
+/// changed (see <see cref="AffectedNames"/>).
 /// </summary>
 public static partial class WorksheetDiff
 {
@@ -107,6 +112,7 @@ public static partial class WorksheetDiff
     private const string Plot3DKind = "3D plot";
     private const double SamePlace = 3;   // points; closer than this is "not moved"
     private const double NearbyPlace = 36; // points; an edited region usually stays this close
+    private const double PlotResize = 0.05; // share of its size; Mathcad itself varies a plot's region by less
 
     public static WorksheetDiffResult Compare(string olderXml, string newerXml) =>
         Compare(ReadRegions(olderXml), ReadRegions(newerXml));
@@ -118,6 +124,7 @@ public static partial class WorksheetDiff
         var items = new List<DiffItem>();
         var unchanged = 0;
         var redrawn = new List<(DiffRegion Before, DiffRegion After)>();
+        var (samePictures, comparedPictures) = (0, 0);
 
         // 1. Same content: unchanged, or moved.
         foreach (var a in after.ToList())
@@ -126,7 +133,12 @@ public static partial class WorksheetDiff
             if (b is null) continue;
             before.Remove(b);
             after.Remove(a);
-            if (a.Kind is "plot" or Plot3DKind && a.Graphic?.Image is { } now && b.Graphic?.Image is { } then && !now.AsSpan().SequenceEqual(then))
+            if (a.DrawingHash is not null && b.DrawingHash is not null)
+            {
+                comparedPictures++;
+                if (a.DrawingHash == b.DrawingHash) samePictures++;
+            }
+            if (a.Kind is "plot" or Plot3DKind && (PictureDiffers(b.Graphic, a.Graphic) || Resized(a.Kind, b.Graphic!, a.Graphic!)))
                 redrawn.Add((b, a)); // decided below, once the changed equations are known
             else if (Distance(a, b) <= SamePlace) unchanged++;
             else items.Add(new DiffItem(ChangeKind.Moved, b, a));
@@ -157,21 +169,48 @@ public static partial class WorksheetDiff
         items.AddRange(after.Select(a => new DiffItem(ChangeKind.Added, null, a)));
         items.AddRange(before.Select(b => new DiffItem(ChangeKind.Removed, b, null)));
 
-        // 4. Plots with the same definition but another stored picture. The picture alone proves little (Mathcad may
-        // redraw the same data slightly differently), so an equation the plot depends on must have changed too.
+        // 4. Plots with the same definition but another stored picture or size. One Mathcad redraws the same data to
+        // identical bytes, so there the picture is proof. Another computer's Mathcad draws everything a little
+        // differently; then something the plot depends on must have changed too.
         if (redrawn.Count > 0)
         {
             var affected = AffectedNames(items, older.Concat(newer));
+            var sameRenderer = SameRenderer(samePictures, comparedPictures);
             foreach (var (b, a) in redrawn)
             {
-                if (affected.Count > 0 && (a.Uses is null || a.Uses.Any(affected.Contains)))
-                    items.Add(new DiffItem(ChangeKind.Changed, b, a with { Graphic = a.Graphic! with { DataChanged = true } }));
+                var resized = Resized(a.Kind, b.Graphic!, a.Graphic!);
+                var dataChanged = PictureDiffers(b.Graphic, a.Graphic) &&
+                    ((sameRenderer && !resized) || (affected.Count > 0 && (a.Uses is null || a.Uses.Any(affected.Contains))));
+                if (dataChanged || resized)
+                    items.Add(new DiffItem(ChangeKind.Changed, b, a with { Graphic = a.Graphic! with { DataChanged = dataChanged } }));
                 else if (Distance(a, b) <= SamePlace) unchanged++;
                 else items.Add(new DiffItem(ChangeKind.Moved, b, a));
             }
         }
         var ordered = items.OrderBy(i => i.Kind == ChangeKind.Moved).ThenBy(i => i.Any.Top).ThenBy(i => i.Any.Left).ToList();
         return new WorksheetDiffResult(ordered, unchanged);
+    }
+
+    private static bool PictureDiffers(GraphicInfo? before, GraphicInfo? after) =>
+        before?.Image is { } then && after?.Image is { } now && !now.AsSpan().SequenceEqual(then);
+
+    /// <summary>
+    /// Whether both sheets were drawn by the same Mathcad, judged by the pictures of equations and text that didn't
+    /// change: nearly all are identical then, and hardly any after a sheet comes from another computer.
+    /// </summary>
+    private static bool SameRenderer(int same, int compared) => compared > 0 && same * 4 >= compared * 3;
+
+    /// <summary>
+    /// Whether a plot or picture was resized. Mathcad changes a plot's region size by itself: it depends on the zoom the
+    /// sheet was saved at and on how wide the axis numbers are. So a plot counts only if the change is sizable and its
+    /// picture, if stored, has another size too.
+    /// </summary>
+    private static bool Resized(string kind, GraphicInfo before, GraphicInfo after)
+    {
+        var (dw, dh) = (Math.Abs(before.Width - after.Width), Math.Abs(before.Height - after.Height));
+        if (kind is not ("plot" or Plot3DKind)) return dw > 0.5 || dh > 0.5;
+        if (before.Image is not null && after.Image is not null && ImageSize(before.Image) == ImageSize(after.Image)) return false;
+        return dw > PlotResize * before.Width || dh > PlotResize * before.Height;
     }
 
     /// <summary>
@@ -223,6 +262,8 @@ public static partial class WorksheetDiff
             if (content is null) continue;
             var left = Num(region.Attribute("left")?.Value);
             var top = Num(region.Attribute("top")?.Value);
+            var drawing = items.Bytes(region.Element(Ws + "rendering")?.Attribute("item-idref")?.Value) is { } picture
+                ? Convert.ToHexString(SHA256.HashData(picture), 0, 12) : null;
             switch (content.Name.LocalName)
             {
                 case "math" when content.Elements().FirstOrDefault() is { } expr:
@@ -232,11 +273,11 @@ public static partial class WorksheetDiff
                     catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { display = key; defined = ""; }
                     var (defines, uses) = Names(expr);
                     list.Add(new DiffRegion("Equation", display, key, left, top, defined.Length > 0 ? defined : null,
-                        content.Attribute("error")?.Value) { Defines = defines, Uses = uses });
+                        content.Attribute("error")?.Value) { Defines = defines, Uses = uses, DrawingHash = drawing });
                     break;
                 case "text":
                     var text = Spaces().Replace(string.Concat(content.DescendantNodes().OfType<XText>().Select(t => t.Value + " ")), " ").Trim();
-                    list.Add(new DiffRegion("Text", text.Length == 0 ? "(empty text)" : text, "text:" + text, left, top, null, null));
+                    list.Add(new DiffRegion("Text", text.Length == 0 ? "(empty text)" : text, "text:" + text, left, top, null, null) { DrawingHash = drawing });
                     break;
                 case "area":
                     break; // its regions are listed on their own (Descendants)
@@ -277,7 +318,8 @@ public static partial class WorksheetDiff
         }
         var width = Num(region.Attribute("width")?.Value);
         var height = Num(region.Attribute("height")?.Value);
-        var key = $"{Canonical(copy)} size={width:0.##}x{height:0.##}";
+        // A plot's size is compared separately (see Resized): Mathcad varies it without anyone resizing the plot.
+        var key = Canonical(copy) + (kind is "plot" or Plot3DKind ? "" : $" size={width:0.##}x{height:0.##}");
 
         // What to show: a raster picture itself; otherwise (plots, metafiles) Mathcad's cached rendering if it is raster.
         var raster = content.Elements().FirstOrDefault(e => e.Name.LocalName is "png" or "jpg");
@@ -332,7 +374,7 @@ public static partial class WorksheetDiff
             });
         }
         else if (after.DataChanged) parts.Add("the plotted data changed");
-        if (Math.Abs(before.Width - after.Width) > 0.5 || Math.Abs(before.Height - after.Height) > 0.5)
+        if (Resized(kind, before, after))
             parts.Add($"resized {before.Width:0.#}×{before.Height:0.#} → {after.Width:0.#}×{after.Height:0.#} pt");
         return parts.Count == 0 ? "display settings changed" : string.Join("; ", parts);
     }

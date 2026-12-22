@@ -50,6 +50,15 @@ public class GraphicDiffTests
             return this;
         }
 
+        /// <summary>An equation with the picture Mathcad stores of it.</summary>
+        public SheetBuilder DrawnEq(double top, string name, string value, byte look)
+        {
+            var rendering = Item(Convert.ToBase64String(Png(40, 16, look)));
+            Eq(top, name, value);
+            _regions[^1] = _regions[^1].Replace("</math>", $"</math><rendering item-idref=\"{rendering}\"/>");
+            return this;
+        }
+
         public SheetBuilder Math(double top, string ml)
         {
             _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"40\" height=\"12\"><math>{ml}</math></region>");
@@ -68,10 +77,10 @@ public class GraphicDiffTests
         public SheetBuilder Plot(double top, string definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1) =>
             Plot(top, Encoding.UTF8.GetBytes(definition), gzipStamp, width, height, look);
 
-        public SheetBuilder Plot(double top, byte[] definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1)
+        public SheetBuilder Plot(double top, byte[] definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1, int? pixelWidth = null)
         {
             var plot = Item(Gzip(definition, gzipStamp), gzip: true);
-            var rendering = Item(Convert.ToBase64String(Png(267, 200, look)));
+            var rendering = Item(Convert.ToBase64String(Png(pixelWidth ?? (int)System.Math.Round(width * 4 / 3), 200, look)));
             _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"{width}\" height=\"{height}\">" +
                          $"<plot disable-calc=\"false\" item-idref=\"{plot}\"/><rendering item-idref=\"{rendering}\"/></region>");
             return this;
@@ -191,6 +200,34 @@ public class GraphicDiffTests
         Assert.Single(WorksheetDiff.Compare(older, DependentSheet("2", "1", 1, PlotOf("f"))).Items);          // not redrawn
         // g's parameter happens to be called b; the sheet's b doesn't matter to it.
         Assert.Single(WorksheetDiff.Compare(DependentSheet("1", "1", 1, PlotOf("g")), DependentSheet("1", "2", 2, PlotOf("g"))).Items);
+    }
+
+    [Fact]
+    public void A_redrawn_plot_is_a_change_if_the_same_Mathcad_drew_both_sheets()
+    {
+        // E.g. a plot of data read from a file: nothing in the sheet itself changed.
+        string Sheet(byte look, byte eqLook, double width = 200) =>
+            new SheetBuilder().DrawnEq(10, "a", "1", eqLook).DrawnEq(20, "b", "2", eqLook).Plot(40, PlotOf("f"), look: look, width: width).Build();
+        var older = Sheet(1, 1);
+        Assert.Equal(["~ [plot] below “b := 2”: the plotted data changed"], WorksheetDiff.Compare(older, Sheet(2, 1)).Lines());
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(1, 1)).Items);
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(2, 2)).Items); // another computer's Mathcad draws everything differently
+        // A bigger picture differs because of its size; that doesn't say the data changed.
+        Assert.Equal(["~ [plot] below “b := 2”: resized 200×150 → 300×150 pt"], WorksheetDiff.Compare(older, Sheet(2, 1, 300)).Lines());
+    }
+
+    [Fact]
+    public void Mathcads_own_variation_in_a_plots_size_is_not_a_resize()
+    {
+        string Sheet(double width, int px) =>
+            new SheetBuilder().Eq(10, "a", "1").Plot(40, PlotOf("f"), width: width, pixelWidth: px).Build();
+        var older = Sheet(343.5, 458);
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(352.5, 458)).Items);  // saved at another zoom: same picture
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(400, 458)).Items);
+        Assert.Empty(WorksheetDiff.Compare(older, Sheet(339, 452)).Items);    // narrower axis numbers
+        Assert.Single(WorksheetDiff.Compare(older, Sheet(400, 533)).Items);   // really resized
+        // An autosave has no pictures to go by.
+        Assert.Empty(WorksheetDiff.Compare(older, Regex.Replace(Sheet(352.5, 458), "<rendering[^>]*>", "")).Items);
     }
 
     /// <summary>The start of a plot item: the region's place on the page and its id.</summary>
