@@ -67,10 +67,7 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
   `<item item-id="N" content-encoding="gzip|none">` holding base64. Regions point to items by `item-idref`, and the
   numbers change between saves, so the diff compares the items' (decompressed) bytes, never the numbers. The gzip
   header holds a timestamp, so equal plots can differ in compressed bytes.
-  - A plot is `<plot item-idref="N"/>`: an undocumented binary (gzip) blob. Readable strings in it include class
-    names (`trace2D`, `axisFormat`, `graphData`) and UTF-16 labels such as the title and legend, but the trace
-    expressions are in a serialized expression tree. Plot changes are therefore detected and shown as pictures, not
-    itemized.
+  - A plot is `<plot item-idref="N"/>`: an undocumented binary (gzip) blob, decoded below under "2D plot items".
   - A picture is `<picture>` holding one of `<png>`, `<jpg>` or `<metafile>` (WMF), each pointing to an item.
   - Most regions also have `<rendering item-idref="N"/>`: a PNG of the region as Mathcad last drew it. For a plot,
     this is the picture shown before/after in the history window.
@@ -112,3 +109,37 @@ process to simulate a hang:
 - Mathcad's own autosave folder is `%APPDATA%\Mathsoft\Mathcad\14\Autosave`; it was empty after a normal save.
 - `<Mathcad>\DiffTool\xmcddiff.exe` ("Mathcad Worksheet Compare") accepts two file paths as arguments and opens them
   left and right.
+
+## 2D plot items
+
+Worked out from the 777 X-Y and polar plots in the sheets Mathcad ships, checked against their stored pictures, and read
+by `PlotReader`. All of them parse completely. The item holds no plotted data, only what to plot and how.
+
+- **Encoding.** Little-endian. A *number* is one byte up to 0x3F, or two when the first is 0x40–0x7F (6 high bits, then
+  the low byte). *Text* is a number (length), then characters: UTF-16 if the tree version is 0x1A or later, else one byte
+  each. A *class header* is the name (length first), int32 version, two bytes, int32 object number.
+- **Order.** `eqRegion` and its base classes (position; skipped), the expression `tree`, then its graph node's trailer:
+  `d2_graph_format`, `graphData`, `axisFormat`, `trace2D`, and in newer files `NumericalFormat` (not read).
+- **Tree.** After `tree`: int32 version, two bytes, int32 node class number. A node is int32 operator, flags byte, parent's
+  number, children, trailer. Each child is preceded by its number (they count up by one) and the node class number.
+  - Flags: 0x80 last child, 0x40 not the last, 0x20 has text, 0x10 the text is a number, 0x02 computed by Mathcad (an
+    automatic axis limit) rather than typed.
+  - Leaves (operator 0x0F..): two zero bytes, then if there is text its size, a byte for numbers, the text; then a zero
+    byte. `_n_u_l_l_` is an empty placeholder; 0x0F5A is a string.
+  - Operators: 700D root, 4013 wrapper around some graphs, C119 graph, C19F pair, C30A comma list, 708E parentheses,
+    CE12 function call, 4B95 negate, C789 +, C788 −, CA06 ×, FB07 ÷, FC05 and CC05 power, 7B9A √, 7B9D absolute value,
+    FD04 subscript, FD34 column, 8CB1 vectorize, 8CB3 transpose, C528 >, C529 <, F924 derivative, CC52 postfix, C130
+    matrix (elements last to first). Others are unknown; the reader then gives up on the expressions only.
+  - 4B95, 7B9A, 7B9D, 708E, 700D and 4013 have a zero byte before their child. The trailer is one byte, except 7B9D
+    (five) and C130 (four bytes, rows, columns, one byte).
+  - Shape: graph(pair(y axis, second y axis), x axis), or graph(r axis, θ axis) for polar. An axis is
+    pair(pair(pair(upper, lower), pair(marker, marker)), expressions).
+- **Axes**, in the order x, y, second y (polar: r, θ): flags (0x01 logarithmic, 0x02 grid lines, 0x04 numbered, 0x08
+  autoscale, 0x10 markers, 0x40 automatic grid), three int32 (the last is the number of grids), label, grid color,
+  marker color. The title follows the last axis.
+- **Traces**: line (0 none, solid, dot, dash, dadot), RGB color (a palette index before version 2), then a byte whose bits
+  0–4 mean "default, left out" for symbol, type, line weight, symbol weight and legend label. Types: lines, points,
+  error, bar, step, draw, stem, solid bar. Symbols: none, x, +, box, diamond, circle, 6 (never seen; presumably
+  triangle), solid box, solid diamond, solid circle, solid triangle.
+- **Not detected.** If a plot's data changes but its limits are all typed, the item stays the same, so the diff does not
+  list the plot. The equation that changed is still listed.

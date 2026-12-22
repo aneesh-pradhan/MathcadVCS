@@ -50,9 +50,12 @@ public class GraphicDiffTests
             return this;
         }
 
-        public SheetBuilder Plot(double top, string definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1)
+        public SheetBuilder Plot(double top, string definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1) =>
+            Plot(top, Encoding.UTF8.GetBytes(definition), gzipStamp, width, height, look);
+
+        public SheetBuilder Plot(double top, byte[] definition, DateTime? gzipStamp = null, double width = 200, double height = 150, byte look = 1)
         {
-            var plot = Item(Gzip(Encoding.UTF8.GetBytes(definition), gzipStamp), gzip: true);
+            var plot = Item(Gzip(definition, gzipStamp), gzip: true);
             var rendering = Item(Convert.ToBase64String(Png(267, 200, look)));
             _regions.Add($"<region region-id=\"{++_nextRegion}\" left=\"10\" top=\"{top}\" width=\"{width}\" height=\"{height}\">" +
                          $"<plot disable-calc=\"false\" item-idref=\"{plot}\"/><rendering item-idref=\"{rendering}\"/></region>");
@@ -95,6 +98,21 @@ public class GraphicDiffTests
         Assert.Equal((267, 200), WorksheetDiff.ImageSize(change.Before!.Graphic!.Image));
         Assert.NotNull(change.After!.Graphic!.Image);
         Assert.NotEqual(change.Before.Graphic.Image, change.After.Graphic.Image);
+    }
+
+    [Fact]
+    public void A_readable_plot_says_what_changed()
+    {
+        byte[] Definition(int gridColor, params string[] traces) =>
+            new PlotWriter { Y = [.. traces.Select(PlotWriter.Id)], GridColor = gridColor }.Build();
+        string Sheet(byte[] plot, double width = 200) => new SheetBuilder().Eq(10, "a", "1").Plot(40, plot, width: width).Build();
+
+        var older = Sheet(Definition(0xFF00, "f"));
+        Assert.Equal(["~ [plot] below “a := 1”: added trace g; resized 200×150 → 300×150 pt"],
+            WorksheetDiff.Compare(older, Sheet(Definition(0xFF00, "f", "g"), 300)).Lines());
+        // Something this reader doesn't itemize is still reported.
+        Assert.Equal(["~ [plot] below “a := 1”: other plot settings changed"], WorksheetDiff.Compare(older, Sheet(Definition(0, "f"))).Lines());
+        Assert.Equal(["+ [plot] below “a := 1”: f vs x"], WorksheetDiff.Compare(new SheetBuilder().Eq(10, "a", "1").Build(), older).Lines());
     }
 
     [Fact]

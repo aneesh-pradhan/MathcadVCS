@@ -21,15 +21,19 @@ public sealed record DiffRegion(string Kind, string Display, string Key, double 
 }
 
 /// <summary>
-/// The measurable parts of a plot, picture or other embedded object. Mathcad stores a plot's definition as an
-/// undocumented binary item, so a plot change is detected (by hash) and shown as before/after pictures, not itemized.
+/// The measurable parts of a plot, picture or other embedded object. A change is detected by hash and shown as
+/// before/after pictures; for 2D plots it is also itemized, as far as <see cref="PlotReader"/> can read them.
 /// </summary>
 /// <param name="ContentHash">Hash of the binary item(s) holding the content (decompressed), not of the cached picture.</param>
 /// <param name="Width">Region width in points.</param>
 /// <param name="Height">Region height in points.</param>
 /// <param name="PixelWidth">A picture's own size in pixels (0 if unknown, e.g. plots).</param>
 /// <param name="Image">PNG or JPEG bytes to show: the picture itself, or Mathcad's cached rendering of a plot.</param>
-public sealed record GraphicInfo(string ContentHash, double Width, double Height, int PixelWidth, int PixelHeight, byte[]? Image);
+public sealed record GraphicInfo(string ContentHash, double Width, double Height, int PixelWidth, int PixelHeight, byte[]? Image)
+{
+    /// <summary>What a 2D plot shows; null for anything else, and for plots that can't be read.</summary>
+    public PlotInfo? Plot { get; init; }
+}
 
 public sealed record DiffItem(ChangeKind Kind, DiffRegion? Before, DiffRegion? After)
 {
@@ -53,8 +57,8 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
             var label = i.Any.Kind == "Equation" ? "" : $"[{i.Any.Kind.ToLowerInvariant()}] ";
             yield return i.Kind switch
             {
-                ChangeKind.Added => $"+ {label}{i.After!.Display}{Err(i.After)}",
-                ChangeKind.Removed => $"− {label}{i.Before!.Display}",
+                ChangeKind.Added => $"+ {label}{i.After!.Display}{Plotted(i.After)}{Err(i.After)}",
+                ChangeKind.Removed => $"− {label}{i.Before!.Display}{Plotted(i.Before)}",
                 _ when i.Before!.Graphic is { } g1 && i.After!.Graphic is { } g2 =>
                     $"~ {label}{i.After.Display}: {WorksheetDiff.DescribeGraphicChange(i.Any.Kind, g1, g2)}",
                 _ => $"~ {label}{i.Before!.Display}   →   {i.After!.Display}{Err(i.After)}",
@@ -64,6 +68,7 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
         if (moved.Count > 0)
             yield return $"↕ moved: {string.Join(", ", moved.Take(5).Select(m => Short(m.After!.Display)))}{(moved.Count > 5 ? $" and {moved.Count - 5} more" : "")}";
 
+        static string Plotted(DiffRegion r) => r.Graphic?.Plot?.Summary is { } s ? $": {s}" : "";
         static string Err(DiffRegion r) => r.Error is { Length: > 0 } e ? $"   ⚠ {e}" : "";
         static string Short(string s) => s.Length > 30 ? s[..29] + "…" : s;
     }
@@ -210,7 +215,10 @@ public static partial class WorksheetDiff
             image = ImageSize(rendering).Width > 0 ? rendering : null;
             if (raster is null) (pw, ph) = (0, 0);
         }
-        var graphic = new GraphicInfo(string.Join("+", hashes), width, height, pw, ph, image);
+        var graphic = new GraphicInfo(string.Join("+", hashes), width, height, pw, ph, image)
+        {
+            Plot = kind == "plot" ? PlotReader.TryRead(items.Bytes(content.Attribute("item-idref")?.Value)) : null,
+        };
         return new DiffRegion(kind, $"[{kind}]", key, left, top, null, null) { Graphic = graphic };
     }
 
@@ -222,6 +230,7 @@ public static partial class WorksheetDiff
         {
             parts.Add(kind switch
             {
+                "plot" when before.Plot is { } p1 && after.Plot is { } p2 && (p1.Axes is null) == (p2.Axes is null) => DescribePlot(p1, p2),
                 "plot" => "the plot changed (data, traces, axes or formatting)",
                 "picture" when before.PixelWidth > 0 && after.PixelWidth > 0 &&
                                (before.PixelWidth, before.PixelHeight) != (after.PixelWidth, after.PixelHeight) =>
@@ -233,6 +242,15 @@ public static partial class WorksheetDiff
         if (Math.Abs(before.Width - after.Width) > 0.5 || Math.Abs(before.Height - after.Height) > 0.5)
             parts.Add($"resized {before.Width:0.#}×{before.Height:0.#} → {after.Width:0.#}×{after.Height:0.#} pt");
         return parts.Count == 0 ? "display settings changed" : string.Join("; ", parts);
+    }
+
+    private static string DescribePlot(PlotInfo before, PlotInfo after)
+    {
+        var parts = PlotDiff.Describe(before, after);
+        // Say so when something changed that isn't in the list: always possible if the expressions couldn't be read.
+        if (before.Axes is null) parts.Add(parts.Count == 0 ? "expressions, limits or settings changed" : "expressions or limits may have changed too");
+        else if (parts.Count == 0) parts.Add("other plot settings changed");
+        return string.Join("; ", parts);
     }
 
     /// <summary>Width and height of PNG or JPEG bytes, read from the header; (0, 0) if not recognized.</summary>
