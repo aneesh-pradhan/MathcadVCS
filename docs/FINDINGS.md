@@ -9,6 +9,10 @@ access: the automation server and the file format were enough.
   It's out-of-process, so a 64-bit client works against 32-bit Mathcad.
 - Attach to the running instance with `GetActiveObject` (`oleaut32`). `Marshal.GetActiveObject` is gone in .NET Core;
   see `ComNative.TryGetActiveObject`.
+- **Holding any of its objects keeps Mathcad from quitting.** Closing the window then only hides it, and `mathcad.exe` stays
+  behind, even for a while after the client has ended. Opening a sheet brings the hidden window back. So `MathcadBridge`
+  releases everything after each poll; Mathcad then ends 0.3 s after it is closed, as it does without a client. Releasing
+  doesn't close a Mathcad in use, not even one that was hidden and then reopened.
 - `Application`, `Worksheets` and `Worksheet` are dual interfaces and work with late binding (`dynamic`).
   Useful members:
   - `Worksheets.Count`, `Item(i)` (0-based), `Open(path)`

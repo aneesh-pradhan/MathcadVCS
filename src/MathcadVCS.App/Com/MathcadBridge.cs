@@ -17,14 +17,14 @@ internal sealed record OpenWorksheet(string Name, string FullName, bool NeedsSav
 /// (see <see cref="Services.SnapshotService"/>). Nothing here modifies a user's file: snapshots are written with
 /// Worksheet.SaveAs to a path we own, which Mathcad 15 performs as "save a copy" (verified: the document keeps its
 /// original path and the original file is untouched).
+/// <para>Mathcad cannot quit while another program holds one of its objects: closing it only hides its window. So call
+/// <see cref="Detach"/> after each round of work.</para>
 /// </summary>
 internal sealed class MathcadBridge : IDisposable
 {
+    private readonly List<object> _held = []; // every Mathcad object we were given and have not released yet
     private dynamic? _app;
     private Process? _process;
-
-    public bool IsAttached => _app is not null;
-    public string? Version { get; private set; }
 
     /// <summary>True while a Mathcad process exists, even if it is not answering automation calls.</summary>
     public static bool IsMathcadRunning => Process.GetProcessesByName("mathcad").Length > 0;
@@ -46,22 +46,18 @@ internal sealed class MathcadBridge : IDisposable
         finally { p.Dispose(); }
     }
 
-    /// <summary>Attaches to the running Mathcad, if any. Never launches Mathcad.</summary>
+    /// <summary>Attaches to the running Mathcad, if any, until <see cref="Detach"/>. Never launches Mathcad.</summary>
     public bool TryAttach()
     {
-        if (_app is not null)
-        {
-            try { _ = _app.Version; return true; }
-            catch (Exception ex) when (ex is COMException or InvalidComObjectException) { Release(); }
-        }
+        Detach();
         // GetActiveObject would also succeed while Mathcad is starting/closing; require the process to exist.
         var procs = Process.GetProcessesByName("mathcad");
         if (procs.Length == 0) return false;
         var obj = ComNative.TryGetActiveObject("Mathcad.Application");
         if (obj is null) return false;
-        _app = obj;
-        try { Version = (string)_app.Version; }
-        catch (COMException) { Release(); return false; }
+        _app = Hold(obj);
+        try { _ = _app.Version; }
+        catch (COMException) { Detach(); return false; }
         if (_process is null || _process.HasExited || procs.All(p => p.Id != _process.Id))
         {
             _process?.Dispose();
@@ -77,11 +73,11 @@ internal sealed class MathcadBridge : IDisposable
     {
         var result = new List<OpenWorksheet>();
         if (_app is null) return result;
-        dynamic sheets = _app.Worksheets;
+        dynamic sheets = Hold(_app.Worksheets);
         int count = sheets.Count;
         for (var i = 0; i < count; i++)
         {
-            dynamic ws = sheets.Item(i);
+            dynamic ws = Hold(sheets.Item(i));
             string name = ws.Name ?? "";
             string full = ws.FullName ?? "";
             bool dirty = ws.NeedsSave;
@@ -131,7 +127,7 @@ internal sealed class MathcadBridge : IDisposable
         var errors = new List<string>();
         var sw = Stopwatch.StartNew();
         dynamic handle = ws.Handle;
-        dynamic regions = handle.Regions;
+        dynamic regions = Hold(handle.Regions);
         int count = regions.Count;
         for (var i = 0; i < count && sw.Elapsed < budget; i++)
         {
@@ -167,7 +163,7 @@ internal sealed class MathcadBridge : IDisposable
         var result = new List<LiveMathRegion>();
         var sw = Stopwatch.StartNew();
         dynamic handle = ws.Handle;
-        dynamic regions = handle.Regions;
+        dynamic regions = Hold(handle.Regions);
         int count = regions.Count;
         for (var i = 0; i < count; i++)
         {
@@ -190,19 +186,27 @@ internal sealed class MathcadBridge : IDisposable
         return result;
     }
 
-    private void Release()
+    private object Hold(object comObject)
     {
-        if (_app is not null && Marshal.IsComObject(_app))
-        {
-            try { Marshal.ReleaseComObject(_app); } catch (Exception) { }
-        }
+        _held.Add(comObject);
+        return comObject;
+    }
+
+    /// <summary>Lets go of Mathcad, so that it can quit. Worksheets listed before this can no longer be used.</summary>
+    public void Detach()
+    {
         _app = null;
-        Version = null;
+        foreach (var o in _held)
+        {
+            try { if (Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException) { } // Mathcad is gone already
+        }
+        _held.Clear();
     }
 
     public void Dispose()
     {
-        Release();
+        Detach();
         _process?.Dispose();
         _process = null;
     }

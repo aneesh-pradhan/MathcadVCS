@@ -132,6 +132,7 @@ internal sealed class SnapshotService : IDisposable
                 SetStatus($"Error: {ex.Message}");
                 Log.Error("Poll failed", ex);
             }
+            finally { bridge.Detach(); } // or Mathcad could not quit
             PublishForWatchdog(bridge);
             _wake.WaitOne(TimeSpan.FromSeconds(_settings.PollSeconds)); // STA wait pumps COM messages
         }
@@ -166,11 +167,7 @@ internal sealed class SnapshotService : IDisposable
         var now = DateTimeOffset.Now;
         var newKeys = new List<string>();
 
-        foreach (var ws in open)
-        {
-            try { PollSheet(bridge, ws, manual, now, newKeys); }
-            finally { Marshal.ReleaseComObject(ws.Handle); }
-        }
+        foreach (var ws in open) PollSheet(bridge, ws, manual, now, newKeys);
 
         var gone = _sheets.Keys.Where(k => !open.Any(w => string.Equals(w.Key, k, StringComparison.OrdinalIgnoreCase))).ToList();
         if (gone.Count > 0)
