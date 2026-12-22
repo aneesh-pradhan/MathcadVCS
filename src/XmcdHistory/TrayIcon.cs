@@ -71,7 +71,7 @@ internal sealed partial class TrayIcon : IDisposable
         set { if (_tip != value) { _tip = value; Update(); } }
     }
 
-    /// <summary>Shows a Windows notification.</summary>
+    /// <summary>Shows a plain notification without buttons; see <see cref="Notices"/> for the usual ones.</summary>
     public void Notify(string title, string text, NoticeIcon icon, Action? onClick = null)
     {
         _noticeClick = onClick;

@@ -27,6 +27,7 @@ internal sealed class TrayController
     private readonly RestoreService _restore;
     private readonly SnapshotService _service;
     private readonly TrayIcon _tray;
+    private readonly Notices _notices;
     private readonly Dictionary<string, DateTimeOffset> _lastErrorWarning = new(StringComparer.OrdinalIgnoreCase);
     private readonly EventWaitHandle _showRequest = new(false, EventResetMode.AutoReset, Program.ShowHistoryEventName);
     private readonly RegisteredWaitHandle _showWait;
@@ -47,6 +48,7 @@ internal sealed class TrayController
 
         _service = new SnapshotService(_store, validator, _settings);
         _tray = new TrayIcon(AppName, Calm, Menu, () => ShowHistory());
+        _notices = new Notices(_tray, a => Post(() => OnNoticeClicked(a)));
         _service.StatusChanged += s => Post(() => OnStatus(s));
         _service.SnapshotStored += (_, _) => Post(() => _history?.OnVersionStored());
         _service.CorruptSaveDetected += e => Post(() => OnCorruptSave(e));
@@ -57,11 +59,11 @@ internal sealed class TrayController
         _service.Start();
 
         if (migration is { Succeeded: true })
-            _tray.Notify("Your history has a new folder", $"It was copied to {migration.To}. The old copy in {migration.From} is no longer used; " +
-                "delete it when you like.", NoticeIcon.Info, () => Shell.OpenFolder(migration.To));
+            _notices.Show(new("Your history has a new folder", $"It was copied to {migration.To}. The old copy in {migration.From} is no longer used; " +
+                "delete it when you like.", NoticeIcon.Info, new(NoticeActionKind.OpenFolder)) { Buttons = [("Open folder", new(NoticeActionKind.OpenFolder))] });
         else if (migration is not null)
-            _tray.Notify("Your history could not be moved", $"It is safe in {migration.From} and still used from there. {AppName} will try " +
-                "again at its next start.", NoticeIcon.Warning, () => Shell.Open(Log.PathName));
+            _notices.Show(new("Your history could not be moved", $"It is safe in {migration.From} and still used from there. {AppName} will try " +
+                "again at its next start.", NoticeIcon.Warning, new(NoticeActionKind.OpenLog)) { Buttons = [("Open log", new(NoticeActionKind.OpenLog))] });
 
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showRequest, (_, _) => Post(() => ShowHistory()), null, Timeout.Infinite, executeOnlyOnce: false);
 
@@ -175,8 +177,12 @@ internal sealed class TrayController
         Log.Warn($"ALERT corrupt save: {e.File.SourcePath} ({e.Bad.Status}); last good = {e.LastGood?.Id ?? "none"}");
         _tray.State = TrayState.Alert;
         var good = e.LastGood is null ? "No earlier good version is stored yet." : $"Last good version: {VersionText.Name(e.LastGood)}.";
-        _tray.Notify($"{e.File.DisplayName} may be corrupted", $"{e.Bad.Messages.FirstOrDefault() ?? VersionText.Status(e.Bad.Status)}\n{good}",
-            NoticeIcon.Error, () => ShowHistory(e.File));
+        _notices.Show(new($"{e.File.DisplayName} may be corrupted", $"{e.Bad.Messages.FirstOrDefault() ?? VersionText.Status(e.Bad.Status)}\n{good}",
+            NoticeIcon.Error, NoticeAction.HistoryOf(e.File))
+        {
+            Tag = "corrupt",
+            Buttons = e.LastGood is null ? [HistoryButton(e.File)] : [("Open last good copy", NoticeAction.OpenCopy(e.File, e.LastGood)), HistoryButton(e.File)],
+        });
     }
 
     private void OnEquationErrors(EquationErrorsEvent e)
@@ -191,8 +197,8 @@ internal sealed class TrayController
         var shown = string.Join("\n", e.NewErrors.Take(2).Select(Message)) + (e.NewErrors.Count > 2 ? $"\n…and {e.NewErrors.Count - 2} more" : "");
         var backup = e.Backup is { } b ? $"Your work is backed up (snapshot {b.Time.LocalDateTime:T})."
             : _settings.AutoSnapshotPaused ? "Snapshots are paused, so this is not backed up." : "The backup snapshot failed; see the log.";
-        _tray.Notify($"{e.File.DisplayName}: equation error", $"{shown}\nSaving a sheet Mathcad can't evaluate may crash it. {backup}",
-            NoticeIcon.Warning, () => ShowHistory(e.File));
+        _notices.Show(new($"{e.File.DisplayName}: equation error", $"{shown}\nSaving a sheet Mathcad can't evaluate may crash it. {backup}",
+            NoticeIcon.Warning, NoticeAction.HistoryOf(e.File)) { Tag = "equations", KeepFor = TimeSpan.FromHours(12), Buttons = [HistoryButton(e.File)] });
     }
 
     private void OnNotResponding(IReadOnlyList<RecoverableSheet> sheets)
@@ -201,8 +207,35 @@ internal sealed class TrayController
         var withWork = WithUnsavedWork(sheets);
         var detail = withWork.Count == 0 ? "No open sheet has unsaved changes."
             : string.Join("\n", withWork.Take(3).Select(s => $"{s.File.DisplayName}: {VersionText.Recovery(s.Version, DateTimeOffset.Now)}"));
-        _tray.Notify("Mathcad is not responding", $"If it crashes, {AppName} will offer these versions:\n{detail}", NoticeIcon.Warning,
-            () => ShowHistory(withWork.FirstOrDefault().File));
+        var file = withWork.FirstOrDefault().File;
+        _notices.Show(new("Mathcad is not responding", $"If it crashes, {AppName} will offer these versions:\n{detail}", NoticeIcon.Warning,
+            NoticeAction.HistoryOf(file)) { Tag = "hang", KeepFor = TimeSpan.FromHours(1), Buttons = [HistoryButton(file)] });
+    }
+
+    private static (string, NoticeAction) HistoryButton(TrackedFile? file) => ("Version history", NoticeAction.HistoryOf(file));
+
+    private void OnNoticeClicked(NoticeAction action)
+    {
+        Log.Info($"Notification clicked: {action.Kind} {action.File} {action.Version}");
+        // The notification may be days old: the worksheet or the version can be gone by now.
+        var file = _store.ListTracked().FirstOrDefault(f => f.Key == action.File);
+        try
+        {
+            switch (action.Kind)
+            {
+                case NoticeActionKind.OpenFolder: Shell.OpenFolder(AppSettings.DataDir); break;
+                case NoticeActionKind.OpenLog: Shell.Open(Log.PathName); break;
+                case NoticeActionKind.OpenCopy when file is not null && _store.ListVersions(file).FirstOrDefault(v => v.Id == action.Version) is { } version:
+                    Shell.Open(_restore.MakeTempCopy(file, version));
+                    break;
+                default: ShowHistory(file); break;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Log.Error("Notification action failed", ex);
+            _ = Tell($"That did not work: {ex.Message}");
+        }
     }
 
     private static List<(TrackedFile File, VersionEntry Version)> WithUnsavedWork(IEnumerable<RecoverableSheet> sheets) =>
@@ -216,8 +249,9 @@ internal sealed class TrayController
         Log.Warn($"Crash dialog: exit {code}; {withWork.Count} sheet(s) had unsaved changes");
         if (withWork.Count == 0)
         {
-            _tray.Notify("Mathcad closed unexpectedly", e.Sheets.Count == 0 ? "No worksheets were open." :
-                "None of the open worksheets had unsaved changes. Their history is intact.", NoticeIcon.Warning, () => ShowHistory());
+            _notices.Show(new("Mathcad closed unexpectedly", e.Sheets.Count == 0 ? "No worksheets were open." :
+                "None of the open worksheets had unsaved changes. Their history is intact.", NoticeIcon.Warning, NoticeAction.History)
+                { Tag = "crash", Buttons = [HistoryButton(null)] });
             return;
         }
         var lines = string.Join("\n", withWork.Select(s => $"  • {s.File.DisplayName}: {VersionText.Recovery(s.Version, DateTimeOffset.Now)}"));
@@ -263,7 +297,8 @@ internal sealed class TrayController
         {
             _restore.RestoreToOriginal(e.File, e.Snapshot);
             Log.Info($"Restored {e.Snapshot.Id} to {e.File.SourcePath}");
-            _tray.Notify("Restored", $"{e.File.DisplayName} now contains the snapshot from {e.Snapshot.Time:T}.", NoticeIcon.Info);
+            _notices.Show(new("Restored", $"{e.File.DisplayName} now contains the snapshot from {e.Snapshot.Time:T}.", NoticeIcon.Info,
+                NoticeAction.HistoryOf(e.File)) { Tag = "restored", Buttons = [HistoryButton(e.File)] });
             _tray.State = Calm;
         }
         catch (Exception ex)
@@ -319,6 +354,7 @@ internal sealed class TrayController
         _service.Dispose();
         _history?.Close();
         _settingsWindow?.Close();
+        _notices.Dispose();
         _tray.Dispose();
         Log.Info("XmcdHistory exiting");
         Application.Current.Exit();
