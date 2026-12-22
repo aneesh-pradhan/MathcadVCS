@@ -51,6 +51,11 @@ public sealed record VersionEntry
     public string? Label { get; init; }
     /// <summary>Pinned versions are never removed by cleanup.</summary>
     public bool Pinned { get; init; }
+    /// <summary>
+    /// The Mathcad document ID the version carries, "" if it has none that belongs to the sheet; null for versions
+    /// stored before this was recorded.
+    /// </summary>
+    public string? DocumentId { get; init; }
 
     [JsonIgnore] public bool IsGood => ValidationRules.IsGood(Status);
 }
@@ -135,7 +140,7 @@ public sealed partial class HistoryStore
     /// <summary>
     /// History for a sheet that has just been opened, following it if it was renamed or moved.
     /// If no history is kept under <paramref name="sourcePath"/> yet, the file is compared with the other histories:
-    /// one whose sheet carries the same Mathcad document ID, whose file no longer exists, and that already holds this
+    /// one whose sheet carries or carried the same Mathcad document ID (see <see cref="IsDocument"/>), whose file no longer exists, and that already holds this
     /// exact content was renamed or moved here; it moves to the new path with everything in it. If the other sheet
     /// still exists, this one is a copy of it (say, one made in Explorer to start the next assignment): it
     /// gets its own history, which records where it came from.
@@ -165,18 +170,76 @@ public sealed partial class HistoryStore
                 .ToList();
 
             var moved = candidates
-                .Where(c => !File.Exists(c.File.SourcePath) && c.Versions.Any(v => v.ContentHash == hash) && DocumentIdOf(c.File) == id)
+                .Where(c => !File.Exists(c.File.SourcePath) && c.Versions.Any(v => v.ContentHash == hash) && IsDocument(c.File, c.Versions, id))
                 .OrderByDescending(c => c.Versions[0].Time)
                 .Select(c => c.File)
                 .FirstOrDefault();
             if (moved is not null && Relink(moved, sourcePath) is { } relinked) return (relinked, moved.SourcePath);
 
             var original = id is null ? null : candidates
-                .Where(c => File.Exists(c.File.SourcePath) && DocumentIdOf(c.File) == id)
+                .Where(c => File.Exists(c.File.SourcePath) && IsDocument(c.File, c.Versions, id))
                 .OrderByDescending(c => c.Versions[0].Time)
                 .Select(c => c.File.SourcePath)
                 .FirstOrDefault();
             return (TrackUnder(key, sourcePath, original), null);
+        }
+    }
+
+    /// <summary>
+    /// The history a file from Mathcad's autosave folder belongs to: that of the sheet named in its file name, or else of
+    /// the only sheet with its document ID, or else of the open never-saved sheet it is numbered after. If none of these
+    /// is found it gets a history of its own, under the autosave file's path.
+    /// </summary>
+    /// <param name="written">When Mathcad wrote the autosave.</param>
+    /// <param name="open">The sheets open right now, and when each was first seen open.</param>
+    public TrackedFile TrackAutosave(string autosavePath, byte[] bytes, DateTimeOffset written,
+        IReadOnlyCollection<(TrackedFile File, DateTimeOffset FirstSeen)> open)
+    {
+        lock (_gate)
+        {
+            if (MathcadAutosave.SourcePath(autosavePath) is { } source)
+            {
+                if (HasVersions(Path.Combine(Root, KeyFor(source)))) return Track(source);
+                if (File.Exists(source)) return TrackOpened(source, open.Select(o => o.File.SourcePath)).File;
+                // The sheet was renamed or moved after the autosave was written.
+                var renamed = ListTracked().Where(f => f.PreviousPaths.Contains(source, StringComparer.OrdinalIgnoreCase)).ToList();
+                return renamed.Count == 1 ? renamed[0] : Track(source);
+            }
+
+            if (DocumentId(bytes, Path.GetExtension(autosavePath)) is { } id)
+            {
+                var own = KeyFor(autosavePath);
+                var same = ListTracked().Where(f => f.Key != own && IsDocument(f, ListVersions(f), id)).ToList();
+                if (same.Count == 1) return same[0];
+            }
+
+            // Mathcad reuses the numbers, so a file left over from an earlier session is not the open sheet's.
+            if (MathcadAutosave.UntitledName(autosavePath) is { } untitled &&
+                open.FirstOrDefault(o => o.File.SourcePath == untitled && written >= o.FirstSeen).File is { } sheet) return sheet;
+            return Track(autosavePath);
+        }
+    }
+
+    /// <summary>
+    /// Stores a copy of an autosave file, dated when Mathcad wrote it. Skipped if this copy is already there, or if the
+    /// version before it or the newest one holds the same content; autosaves differ from those only in having no pictures.
+    /// </summary>
+    /// <returns>The stored entry, or null if it was skipped.</returns>
+    public VersionEntry? AddAutosave(TrackedFile file, byte[] bytes, ValidationResult validation, DateTimeOffset written, string extension)
+    {
+        lock (_gate)
+        {
+            var hash = ContentHash(bytes);
+            var versions = ListVersions(file);
+            if (versions.Any(v => v.Kind == VersionKind.MathcadAutosave && v.ContentHash == hash)) return null;
+            var fingerprint = MathcadAutosave.Fingerprint(bytes, extension);
+            foreach (var v in new[] { versions.FirstOrDefault(), versions.FirstOrDefault(v => v.Time <= written) }.OfType<VersionEntry>().Distinct())
+            {
+                try { if (MathcadAutosave.Fingerprint(ReadVersion(file, v), Path.GetExtension(v.FileName)) == fingerprint) return null; }
+                catch (Exception ex) when (ex is IOException or InvalidDataException) { } // can't tell: keep the copy
+            }
+            return Add(file, bytes, VersionKind.MathcadAutosave, validation, note: "Copied from Mathcad's autosave folder.",
+                time: written, force: true, extension: extension);
         }
     }
 
@@ -277,10 +340,17 @@ public sealed partial class HistoryStore
     }
 
     /// <summary>
+    /// Whether a sheet with document ID <paramref name="id"/> is the one a history keeps, or was copied from it.
+    /// A sheet can go through many IDs: a full-copy snapshot gives the open sheet a fresh one, which its next save writes
+    /// to the file. So any ID recorded with a version counts, not only that of the last save. A sheet without an ID
+    /// matches only a history whose sheet has none.
+    /// </summary>
+    private bool IsDocument(TrackedFile file, IReadOnlyList<VersionEntry> versions, string? id) =>
+        id is null ? DocumentIdOf(file) is null : versions.Any(v => v.DocumentId == id) || DocumentIdOf(file) == id;
+
+    /// <summary>
     /// The Mathcad document ID of the sheet a history keeps, from the newest version read from the file itself.
-    /// Mathcad keeps the ID on every save and in copies made in Explorer, but a copy it writes through automation
-    /// (how snapshots are taken) gets a fresh one, so snapshots don't count. Remembered in source.json against the
-    /// version it came from.
+    /// Remembered in source.json against the version it came from.
     /// </summary>
     private string? DocumentIdOf(TrackedFile file)
     {
@@ -371,7 +441,8 @@ public sealed partial class HistoryStore
     /// <summary>
     /// Stores a version unless its content matches the newest stored version. When <paramref name="regionErrors"/>
     /// is given, a version with the same content but a different set of errors is still stored, because Mathcad
-    /// flags errors only after it evaluates a region, which can be after the previous snapshot.
+    /// flags errors only after it evaluates a region, which can be after the previous snapshot. A user save with the same
+    /// content as an automatic copy is stored too: cleanup may remove that copy, and exports leave it out.
     /// Returns the stored entry, or null if it was a duplicate.
     /// </summary>
     /// <param name="extension">File extension of <paramref name="bytes"/>; defaults to the source file's.</param>
@@ -384,6 +455,7 @@ public sealed partial class HistoryStore
         lock (_gate)
         {
             if (!force && Latest(file) is { } last && last.ContentHash == contentHash &&
+                !(kind == VersionKind.UserSave && IsAutomatic(last.Kind)) &&
                 (errors is null || errors.SequenceEqual(last.RegionErrors))) return null;
 
             var now = time ?? DateTimeOffset.Now;
@@ -404,6 +476,8 @@ public sealed partial class HistoryStore
                 Note = note,
                 Compressed = compressed,
                 StoredSize = stored.LongLength,
+                // A save-free snapshot has the ID of what it was built on, which may be Mathcad's blank template.
+                DocumentId = kind == VersionKind.LiveExtract ? "" : DocumentId(bytes, ext) ?? "",
             };
             var path = VersionPath(file, entry);
             var tmp = path + ".tmp";
@@ -433,12 +507,15 @@ public sealed partial class HistoryStore
         return removable.Count;
     }
 
+    private static bool IsAutomatic(VersionKind kind) =>
+        kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave;
+
     private static HashSet<string> Prunable(IReadOnlyList<VersionEntry> all, int max)
     {
         if (max <= 0 || all.Count <= max) return [];
         var latestGood = all.FirstOrDefault(e => e.IsGood)?.Id;
         return all
-            .Where(e => e.Kind is VersionKind.AutoSnapshot or VersionKind.LiveExtract or VersionKind.MathcadAutosave && !e.Pinned && e.Id != latestGood)
+            .Where(e => IsAutomatic(e.Kind) && !e.Pinned && e.Id != latestGood)
             .OrderBy(e => e.Time)
             .Take(all.Count - max)
             .Select(e => e.Id)

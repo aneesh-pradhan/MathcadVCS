@@ -80,6 +80,19 @@ public class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_save_of_what_a_snapshot_holds_is_still_recorded_as_a_save()
+    {
+        var s = new HistoryStore(_root);
+        var f = s.Track(@"C:\hw\lab1.xmcd");
+        var t = DateTimeOffset.Now.AddHours(-1);
+        Add(s, f, Fixtures.Worksheet("a"), VersionKind.AutoSnapshot, t);
+        Assert.NotNull(Add(s, f, Fixtures.Worksheet("a"), VersionKind.UserSave, t.AddMinutes(1)));
+        Assert.Null(Add(s, f, Fixtures.Worksheet("a"), VersionKind.UserSave, t.AddMinutes(2)));
+        Assert.Null(Add(s, f, Fixtures.Worksheet("a"), VersionKind.AutoSnapshot, t.AddMinutes(3)));
+        Assert.Equal(VersionKind.UserSave, s.Latest(f)!.Kind);
+    }
+
+    [Fact]
     public void Prunes_old_auto_snapshots_but_keeps_user_saves()
     {
         var s = new HistoryStore(_root, maxVersionsPerFile: 3);
@@ -116,7 +129,7 @@ public class HistoryStoreTests : IDisposable
         var flagged = s.Add(f, bytes, VersionKind.LiveExtract, v, regionErrors: ["Region at (1, 2): undefined variable: x"]);
         Assert.NotNull(flagged);
         Assert.Equal(["Region at (1, 2): undefined variable: x"], s.Latest(f)!.RegionErrors);
-        Assert.Null(s.Add(f, bytes, VersionKind.UserSave, v)); // a plain disk capture still dedups on content
+        Assert.Null(s.Add(f, bytes, VersionKind.Baseline, v)); // the file as opened still dedups on content
     }
 
     [Fact]

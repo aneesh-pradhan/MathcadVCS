@@ -40,7 +40,7 @@ access: the automation server and the file format were enough.
   - `MCFileFormat`: `mcXMCD = 20`, `mcXMCDZ = 21`
   - `MCSaveOption`: `mcSaveChanges = 0`, `mcPromptToSaveChanges = 1`, `mcDiscardChanges = 2`
   - `MCRegionType`: text 0, math 1, bitmap 2, metafile 3, OLE 4, include 5
-- `Worksheet.SetValue` and `Recalculate` do **not** mark a sheet dirty.
+- `Worksheet.SetValue`, `Recalculate` and setting `MathInterface.XML` do **not** mark a sheet dirty.
 
 ### `SaveAs` behaves like "save a copy"
 
@@ -49,7 +49,19 @@ Tested on a named, dirty worksheet:
 - The target file is written (about 40 ms for a small sheet).
 - The document keeps its original `Name` and `FullName`, and the window title doesn't change.
 - The original file on disk is untouched (same bytes and timestamp).
-- **Side effect:** `NeedsSave` becomes `false`. There's no API to set it back.
+- **Side effect:** `NeedsSave` becomes `false`, and the public API can't set it back.
+- **After that, File › Save does nothing** until the next edit: Mathcad skips saving a sheet it thinks is unchanged, and
+  so does automation `Save()`. Checked with a sheet edited, copied with `SaveAs`, then saved: the edit was in the copy and
+  not in the sheet's own file. Mathcad also closes the sheet without asking.
+- **The fix is `IWorksheetPrivate.IsModified`**, from `automationprivate.tlb`: the same flag, but writable. The interface
+  is registered with the type library marshaler, so it works from another process. It derives from IUnknown, and its
+  first member is `SetDocument`, so an off-by-one declaration would call something dangerous. `SaveCopy` sets it to 1
+  after `SaveAs` if the sheet was unsaved before. Verified live, on saved and never-saved sheets: `NeedsSave` is true
+  again, File › Save writes the edit, and File › Close asks to save.
+  - It reads back as 0 or -1 whatever was set, so it can't tell a sheet edited since the snapshot from one that wasn't.
+    The service copies again and drops the duplicate, and then waits for keyboard or mouse input before the next copy.
+- **Side effect:** the open document takes on the copy's new document ID, and its next real save writes that ID to the
+  sheet's own file.
 
 This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
 
@@ -77,9 +89,12 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
   ignores it, along with the digest line, when deciding whether a version is a duplicate.
 - `<identityInfo><documentID>` identifies the document, which lets history follow a renamed or moved sheet
   (`HistoryStore.TrackOpened`). Checked live:
-  - A real save (`Save()`, Ctrl+S) keeps it, and so does a file copy made in Explorer.
-  - A copy written by automation `SaveAs` gets a fresh ID every time, so snapshots don't carry the sheet's ID; only
-    versions read from the file on disk do. An exception: copies of a never-saved sheet all share its one ID.
+  - A real save (`Save()`, Ctrl+S) writes the open document's ID, and a file copy made in Explorer keeps it.
+  - A copy written by automation `SaveAs` gets a fresh ID, **and the open document takes it over**: the next save writes
+    the snapshot's ID to the sheet's own file. So a sheet's ID changes over its life. The history store records the ID
+    of every version and recognizes a sheet by any of them. Save-free snapshots don't count, as theirs may be the blank
+    template's. A never-saved sheet got a new ID at its first copy and kept it for the next one.
+  - An autosave carries the open document's current ID.
   - Each new sheet from the default template gets its own ID.
   - Across the 710 shipped sample sheets every ID is unique except the all-zero ID in 11 older sheets, which marks no
     document.
@@ -106,7 +121,17 @@ process to simulate a hang:
 
 ## Other
 
-- Mathcad's own autosave folder is `%APPDATA%\Mathsoft\Mathcad\14\Autosave`; it was empty after a normal save.
+- **Mathcad's own autosave** is a preference (Tools › Preferences › Save, *Autosave every N minutes*), kept in
+  `HKCU\Software\Mathsoft\Mathcad 14\AppSettings` as `AutoSave` (0 or 1) and `AutoSaveInterval` (ms). It was off on the PC
+  this was tested on. Watched with it set to 1 minute:
+  - It writes to `%APPDATA%\Mathsoft\Mathcad\14\Autosave`, only sheets with unsaved changes. The first files took over
+    3 minutes to appear, after another edit; from then on they came every minute, without further edits.
+  - A saved sheet's file is named after its full path, `#C` for ":", `#S` for "\" and `#D` for ".":
+    `C#C#Shw#Shw3#Dxmcd.xmcd` is `C:\hw\hw3.xmcd`. How "#" itself or other characters are written is unknown. A never-saved
+    sheet's is `document2.xmcd` for Untitled:2.
+  - The files are complete, with a correct digest, but have no `<rendering>` pictures. Otherwise an autosave and a
+    snapshot of the same state differ only in item numbers and `<identityInfo>`.
+  - Closing the sheets through automation left the files there.
 - `<Mathcad>\DiffTool\xmcddiff.exe` ("Mathcad Worksheet Compare") accepts two file paths as arguments and opens them
   left and right.
 
@@ -143,10 +168,20 @@ by `PlotReader`. All of them parse completely. The item holds no plotted data, o
   error, bar, step, draw, stem, solid bar. Symbols: none, x, +, box, diamond, circle, 6 (never seen; presumably
   triangle), solid box, solid diamond, solid circle, solid triangle.
 - **Changed data.** If a plot's data changes but its limits don't (all typed, say), the item stays the same and only the
-  stored picture differs. Whether Mathcad redraws unchanged data identically is untested, so the diff lists such a plot
-  only if something it uses also changed: a definition, or a component (whose `<inputs>` and `<outputs>` name its
-  variables), directly or through other definitions. Not detected: data read from a file that changed, and changes seen
-  through a save-free snapshot, which carries the old picture over.
+  stored picture differs. **One Mathcad redraws the same data to identical bytes**: after a recalculation, at another
+  zoom and after reopening. Of 75 plots (50 2D, 25 3D) in sample sheets recalculated and saved twice, 67 were identical;
+  the other 8 are in a Monte Carlo sheet whose random data really changes. But all 75 differed from the pictures in the
+  shipped files, which another computer drew.
+  - So the diff first checks whether one Mathcad drew both versions, by the pictures of equations and text that didn't
+    change. In 30 sheets either all of these matched or none did; the diff asks for three quarters. If so, a different
+    plot picture means different data, including data read from a file.
+  - Otherwise a plot is listed only if something it uses also changed: a definition, or a component (whose `<inputs>` and
+    `<outputs>` name its variables), directly or through other definitions.
+  - Not detected: changes seen through a save-free snapshot, which carries the old picture over, or through an autosave,
+    which has none. They show in the comparison of two versions that have pictures.
+- **Region size.** Mathcad changes a plot region's width by itself: with the zoom the sheet is saved at (343.5 → 352.5 pt at
+  50%, same picture) and with the width of the axis numbers (343.5 → 339 pt). The diff calls a plot resized only if its
+  picture has another size in pixels and a side changed by more than 5%.
 
 ## 3D plot items
 

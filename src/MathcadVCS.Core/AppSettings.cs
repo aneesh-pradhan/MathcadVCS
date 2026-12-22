@@ -8,7 +8,7 @@ public enum SnapshotMethod
 {
     /// <summary>Save a full copy, but take a save-free snapshot while the sheet has equation errors (or if saving fails).</summary>
     Auto,
-    /// <summary>Always save a full copy through Mathcad (captures everything; clears Mathcad's unsaved-changes flag).</summary>
+    /// <summary>Always save a full copy through Mathcad (captures everything).</summary>
     SaveCopy,
     /// <summary>Never ask Mathcad to save: equations are read live, text/plots/images come from the newest stored version.</summary>
     SaveFree,

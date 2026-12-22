@@ -205,6 +205,40 @@ public class RenameTests : IDisposable
     }
 
     [Fact]
+    public void A_sheet_is_recognized_by_an_id_it_had_before_a_snapshot_changed_it()
+    {
+        var s = new HistoryStore(_root);
+        var hw3 = Sheet("hw3.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+        var file = Open(s, hw3);
+        var hw4 = Path.Combine(_work, "hw4.xmcd");
+        File.Copy(hw3, hw4);
+        // A full-copy snapshot gives the open sheet a new ID, and the next save writes it to the file.
+        Add(s, file, Fixtures.Worksheet("b", documentId: DocB), DateTimeOffset.Now.AddSeconds(5));
+        Add(s, file, Fixtures.Worksheet("c", documentId: DocB), DateTimeOffset.Now.AddSeconds(6), VersionKind.UserSave);
+
+        Assert.Equal(hw3, s.TrackOpened(hw4).File.CopiedFrom);
+
+        // An earlier version was put back, then the sheet was renamed.
+        File.Delete(hw3);
+        var renamed = Sheet("hw3 final.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+        Assert.Equal(hw3, s.TrackOpened(renamed).MovedFrom);
+    }
+
+    [Fact]
+    public void Histories_from_before_ids_were_recorded_are_still_followed()
+    {
+        var s = new HistoryStore(_root);
+        var old = Sheet("hw3.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+        var file = Open(s, old);
+        var index = Path.Combine(file.Directory, "index.jsonl");
+        File.WriteAllText(index, File.ReadAllText(index).Replace($"\"documentId\":\"{DocA}\"", "\"documentId\":null"));
+        Assert.Null(s.ListVersions(file)[0].DocumentId);
+        File.Move(old, Path.Combine(_work, "new.xmcd"));
+
+        Assert.Equal(old, s.TrackOpened(Path.Combine(_work, "new.xmcd")).MovedFrom);
+    }
+
+    [Fact]
     public void Document_id_is_read_and_all_zero_counts_as_none()
     {
         Assert.Equal(DocA, HistoryStore.DocumentId(Fixtures.Bytes(Fixtures.Worksheet(documentId: DocA.ToLowerInvariant())), ".xmcd"));

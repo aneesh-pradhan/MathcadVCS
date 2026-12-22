@@ -49,6 +49,28 @@ internal interface IMathInterface
     string ErrorMsg { [return: MarshalAs(UnmanagedType.BStr)] get; }
 }
 
+/// <summary>
+/// Mathcad's private worksheet interface (automationprivate.tlb), used only for <see cref="IsModified"/>: unlike the public
+/// NeedsSave, it can be set. The members before it only hold their places in the vtable and must not be called.
+/// </summary>
+[ComImport, Guid("f5d996d8-36ab-4337-9bfa-01e55574fcea"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IWorksheetPrivate
+{
+    void SetDocument_();
+    void Fire_Changed_();
+    void SetNodeComponentValue_();
+    void SetHTMLExportPreferences_();
+    void SetImageCache_();
+    void GetHTMLStyles_();
+    void SetWebScrollPos_();
+    void SetSynchronous_();
+    void GetInputs_();
+    void GetOutputs_();
+    void GetInputRegion_();
+    void GetOutputRegion_();
+    sbyte IsModified { get; set; } // reads as 0 or -1
+}
+
 /// <summary>Values of Mathcad's MCFileFormat enum used by Worksheet.SaveAs.</summary>
 internal static class MCFileFormat
 {

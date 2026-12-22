@@ -4,6 +4,19 @@ namespace MathcadVCS.App.Com;
 
 internal static class ComNative
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo { public uint Size; public uint Tick; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>How long ago the user last touched the keyboard or mouse, in any program.</summary>
+    public static TimeSpan SinceLastInput()
+    {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Tick)) : TimeSpan.Zero;
+    }
+
     [DllImport("ole32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
     private static extern void CLSIDFromProgID(string progId, out Guid clsid);
 

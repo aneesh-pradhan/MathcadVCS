@@ -28,10 +28,11 @@ your work.
   (a frozen window, not a long calculation, which Mathcad keeps answering through), a warning says which versions
   are safe.
 - **Keeps Mathcad's autosave files.** Anything Mathcad writes to its autosave folder
-  (`%APPDATA%\Mathsoft\Mathcad\14\Autosave`) is copied into the history, since Mathcad deletes those files itself.
-- **Recovers work after a close.** Because Mathcad clears its own "unsaved changes" flag when a copy is saved (see
-  below), MathcadVCS watches for a sheet being closed while its newest edits exist only in a snapshot, and offers to
-  write them back.
+  (`%APPDATA%\Mathsoft\Mathcad\14\Autosave`) is copied into the history of the sheet it belongs to, unless a version with
+  the same content is already there. Mathcad's autosave may be off: turn it on under *Tools › Preferences › Save*.
+- **Stays out of Mathcad's way.** Saving a copy makes Mathcad think the sheet itself was saved, so MathcadVCS marks it as
+  unsaved again: Ctrl+S and the "Save changes?" prompt work as usual. If that ever fails, MathcadVCS notices when the
+  sheet is closed while its newest edits exist only in a snapshot, and offers to write them back.
 - **History follows the sheet.** Rename or move a worksheet in Explorer and its history moves with it the next time
   you open it, matched by Mathcad's document ID and identical content. A copy (say, hw3 copied to start hw4) gets its
   own history, marked as a copy of the original. Snapshots of a sheet you hadn't saved yet join its history when you
@@ -48,7 +49,7 @@ your work.
   Select two versions to compare them instead. Text regions are compared too. Plots and pictures are listed by
   where they are ("plot below “F := m·a”") with what changed. For X-Y and polar plots that is the traces, axis limits
   (typed, or adjusted by Mathcad when the data changed), titles, labels and formatting, e.g. `added trace g(x)` or
-  `y limits auto..auto → 0..5`. A plot that is set up the same but drawn from changed equations says `the plotted data
+  `y limits auto..auto → 0..5`. A plot that is set up the same but drawn from changed data says `the plotted data
   changed`. 3D plots are named by type and content (`surface plot of M`), and changes to their expressions, type, limits,
   title, labels, view, colormap and QuickPlot ranges are listed. For a picture it is whether it was replaced (with its pixel size) or resized. Below the list, each changed
   plot or picture is shown before and after, with the pixels that differ marked in red; click a picture to open it full
@@ -145,11 +146,10 @@ snapshots and autosave copies are pruned), `AutoSnapshotPaused`, `SnapshotMethod
 
 ## Known limitations
 
-- **Mathcad's "unsaved changes" prompt.** Saving a full copy clears Mathcad's dirty flag, and its automation API has no
-  way to set it back (save-free snapshots don't have this problem). Your next edit re-arms the prompt. If you close a sheet *without editing after a snapshot*,
-  MathcadVCS catches it and offers to restore, since the snapshot already holds exactly what was on screen. Detection
-  runs once per poll (5 s by default), so an edit-and-close inside one poll interval can be missed; the snapshot is
-  still in the history either way.
+- **Mathcad's "unsaved changes" flag.** Marking a sheet as unsaved again after a full-copy snapshot relies on a private
+  Mathcad interface. If it isn't available, Ctrl+S does nothing after a snapshot until your next edit, and Mathcad closes
+  the sheet without asking; the log then says `Could not mark … as unsaved again`. The snapshot still has everything.
+  Choose *Always save-free* in the tray's *Snapshot method* menu if you see that.
 - **Snapshotting a sheet that crashes Mathcad on save.** A full-copy snapshot is a save, so it could trigger the same
   crash. That is why sheets with equation errors get save-free snapshots instead. A sheet that crashes on save without
   showing any error would still be saved normally; choose *Always save-free* in the tray menu for such a sheet.

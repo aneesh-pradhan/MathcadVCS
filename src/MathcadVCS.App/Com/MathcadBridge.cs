@@ -91,15 +91,35 @@ internal sealed class MathcadBridge : IDisposable
     }
 
     /// <summary>
-    /// Writes the worksheet's in-memory state to <paramref name="targetPath"/>.
-    /// Side effect (a Mathcad quirk, not avoidable through the API): Mathcad clears the sheet's "needs save" flag.
+    /// Writes the worksheet's in-memory state to <paramref name="targetPath"/>. Mathcad then thinks the sheet is saved and
+    /// would ignore Ctrl+S and close it without asking, so if it had unsaved changes it is marked as unsaved again.
     /// </summary>
-    public void SaveCopy(OpenWorksheet ws, string targetPath)
+    /// <returns>False if the sheet had unsaved changes but could not be marked as unsaved again.</returns>
+    public bool SaveCopy(OpenWorksheet ws, string targetPath)
     {
         var format = string.Equals(Path.GetExtension(targetPath), ".xmcdz", StringComparison.OrdinalIgnoreCase)
             ? MCFileFormat.Xmcdz : MCFileFormat.Xmcd;
         dynamic handle = ws.Handle;
-        handle.SaveAs(targetPath, format);
+        var wasDirty = ws.NeedsSave || (bool)handle.NeedsSave; // it may have been edited since it was listed
+        var marked = true;
+        try { handle.SaveAs(targetPath, format); }
+        finally { if (wasDirty) marked = MarkUnsaved(ws); }
+        return marked;
+    }
+
+    /// <summary>Makes Mathcad treat the sheet as having unsaved changes. Returns false if it can't be done now.</summary>
+    public bool MarkUnsaved(OpenWorksheet ws)
+    {
+        try
+        {
+            ((IWorksheetPrivate)ws.Handle).IsModified = 1;
+            return (bool)((dynamic)ws.Handle).NeedsSave;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        {
+            Log.Warn($"Could not mark {ws.Key} as unsaved again: {ex.Message.Trim()}");
+            return false;
+        }
     }
 
     /// <summary>
