@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Xml;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.App.UI;
@@ -25,7 +24,7 @@ internal sealed class HistoryForm : Form
     private readonly Button _saveAs = new() { Text = "Save copy as…", AutoSize = true };
     private readonly Button _restoreBtn = new() { Text = "Restore to original…", AutoSize = true };
     private readonly Button _compare = new() { Text = "Open in Worksheet Compare", AutoSize = true };
-    private readonly Dictionary<(string, string), DiffView> _diffCache = new();
+    private readonly VersionComparer _comparer;
     private readonly GraphicChangesPanel _graphics = new();
     private SplitContainer? _rightSplit;
     private readonly SplitContainer _detailSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Panel2Collapsed = true };
@@ -48,6 +47,7 @@ internal sealed class HistoryForm : Form
         Action<IWin32Window> showSettings)
     {
         _store = store;
+        _comparer = new VersionComparer(store);
         _restore = restore;
         _settings = settings;
         _openPaths = openPaths;
@@ -161,9 +161,7 @@ internal sealed class HistoryForm : Form
     {
         var versions = _store.ListVersions(f);
         var pinned = versions.Count(v => v.Pinned);
-        // Mathcad reuses "Untitled:1" and so on; each unsaved sheet has its own history, told apart by date.
-        var name = RestoreService.IsUntitled(f.SourcePath) && versions.Count > 0
-            ? $"{f.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : f.DisplayName;
+        var name = VersionText.Sheet(f, versions);
         return new FileItem(f, $"{name}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})");
     }
 
@@ -211,8 +209,8 @@ internal sealed class HistoryForm : Form
                     v.RegionErrors.Count > 0 ? $"{v.RegionErrors.Count} region error(s)" : null }.Where(s => !string.IsNullOrEmpty(s)));
                 var item = new ListViewItem([
                     v.Time.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                    KindLabel(v.Kind),
-                    StatusLabel(v.Status),
+                    VersionText.Kind(v.Kind),
+                    VersionText.Status(v.Status),
                     $"{v.Size / 1024.0:0.0} KB",
                     (v.Pinned ? "📌 " : "") + (v.Label ?? ""),
                     notes,
@@ -234,29 +232,6 @@ internal sealed class HistoryForm : Form
         UpdateSelection();
     }
 
-    private static string KindLabel(VersionKind k) => k switch
-    {
-        VersionKind.AutoSnapshot => "Auto snapshot",
-        VersionKind.ManualSnapshot => "Manual snapshot",
-        VersionKind.UserSave => "Your save",
-        VersionKind.Baseline => "When opened",
-        VersionKind.PreRestore => "Before restore",
-        VersionKind.LiveExtract => "Save-free snapshot",
-        VersionKind.MathcadAutosave => "Mathcad autosave",
-        _ => k.ToString(),
-    };
-
-    private static string StatusLabel(ValidationStatus s) => s switch
-    {
-        ValidationStatus.Valid => "OK",
-        ValidationStatus.NoDigest => "OK (no digest)",
-        ValidationStatus.DigestMismatch => "OK (digest differs)",
-        ValidationStatus.SchemaInvalid => "⚠ Schema errors",
-        ValidationStatus.Malformed => "⚠ Corrupt",
-        ValidationStatus.Unsupported => "Not checked",
-        _ => s.ToString(),
-    };
-
     private void UpdateSelection()
     {
         var sel = SelectedVersions;
@@ -274,18 +249,18 @@ internal sealed class HistoryForm : Form
         if (sel.Count == 1)
         {
             var v = sel[0];
-            var lines = new List<string> { $"{KindLabel(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status} · {SizeText(v)}" };
+            var lines = new List<string> { $"{VersionText.Kind(v.Kind)} · {v.Time.LocalDateTime:F} · {v.Status} · {VersionText.Size(v)}" };
             if (v.Label is not null || v.Pinned)
                 lines.Add((v.Label is null ? "" : $"Label: {v.Label}") + (v.Pinned ? (v.Label is null ? "" : " · ") + "📌 pinned (kept forever)" : ""));
             lines.AddRange(v.Messages.Select(m => "  " + m));
             if (v.RegionErrors.Count > 0) { lines.Add("Equation errors Mathcad reported at snapshot time:"); lines.AddRange(v.RegionErrors.Select(m => "  " + m)); }
             if (v.Note is { } n) lines.Add("Note: " + n);
             lines.Add("");
-            var prev = _store.ListVersions(file).SkipWhile(e => e.Id != v.Id).Skip(1).FirstOrDefault();
+            var prev = VersionComparer.Previous(_store.ListVersions(file), v);
             if (prev is null) { lines.Add("This is the oldest version."); ShowGraphics([]); }
             else
             {
-                lines.Add($"Changes since the previous version ({KindLabel(prev.Kind).ToLowerInvariant()}, {prev.Time.LocalDateTime:g}):");
+                lines.Add($"Changes since the previous version ({VersionText.Kind(prev.Kind).ToLowerInvariant()}, {prev.Time.LocalDateTime:g}):");
                 var view = Diff(file, prev, v);
                 lines.AddRange(view.Lines);
                 ShowGraphics(view.Graphics);
@@ -297,7 +272,7 @@ internal sealed class HistoryForm : Form
             var (older, newer) = sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]);
             var lines = new List<string>
             {
-                $"Changes from {KindLabel(older.Kind).ToLowerInvariant()} ({older.Time.LocalDateTime:g}) to {KindLabel(newer.Kind).ToLowerInvariant()} ({newer.Time.LocalDateTime:g}):",
+                $"Changes from {VersionText.Kind(older.Kind).ToLowerInvariant()} ({older.Time.LocalDateTime:g}) to {VersionText.Kind(newer.Kind).ToLowerInvariant()} ({newer.Time.LocalDateTime:g}):",
             };
             var view = Diff(file, older, newer);
             lines.AddRange(view.Lines);
@@ -310,9 +285,6 @@ internal sealed class HistoryForm : Form
             ShowGraphics([]);
         }
     }
-
-    private static string SizeText(VersionEntry v) =>
-        v.Compressed ? $"{v.Size / 1024.0:0.0} KB ({v.StoredSize / 1024.0:0.0} KB stored)" : $"{v.Size / 1024.0:0.0} KB";
 
     private void ShowGraphics(IReadOnlyList<DiffItem> changes)
     {
@@ -327,30 +299,13 @@ internal sealed class HistoryForm : Form
         _detailSplit.SplitterDistance = Math.Max(120, _detailSplit.Height - 315); // keep the change list readable
     }
 
-    /// <summary>The change list between two versions, cached since versions never change.</summary>
+    /// <summary>The change list between two versions.</summary>
     private DiffView Diff(TrackedFile file, VersionEntry older, VersionEntry newer)
     {
-        if (_diffCache.TryGetValue((older.Id, newer.Id), out var cached)) return cached;
-        DiffView result;
-        try
-        {
-            var a = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, older), Path.GetExtension(older.FileName));
-            var b = WorksheetValidator.ReadWorksheetXml(_store.ReadVersion(file, newer), Path.GetExtension(newer.FileName));
-            if (a is null || b is null) result = new(["  (Can't compare: not an XML worksheet.)"], []);
-            else
-            {
-                var diff = WorksheetDiff.Compare(a, b);
-                result = new([$"  {diff.Summary}" + (diff.Unchanged > 0 ? $" · {diff.Unchanged} unchanged" : ""), .. diff.Lines().Select(l => "  " + l)],
-                    diff.GraphicChanges().ToList());
-            }
-        }
-        catch (Exception ex) when (ex is XmlException or InvalidDataException or IOException)
-        {
-            result = new([$"  (Can't compare: one of these versions is not readable. {ex.Message})"], []);
-        }
-        if (_diffCache.Count >= 200) _diffCache.Clear(); // entries hold pictures; keep memory bounded
-        _diffCache[(older.Id, newer.Id)] = result;
-        return result;
+        var (diff, problem) = _comparer.Compare(file, older, newer);
+        if (diff is null) return new([$"  ({problem})"], []);
+        return new([$"  {diff.Summary}" + (diff.Unchanged > 0 ? $" · {diff.Unchanged} unchanged" : ""), .. diff.Lines().Select(l => "  " + l)],
+            diff.GraphicChanges().ToList());
     }
 
     private void OpenCopy()
@@ -369,13 +324,11 @@ internal sealed class HistoryForm : Form
         if (CurrentFile is not { } file || SelectedVersions is not [var v] || !WebReader.CanShow(v.FileName)) return;
         Try(() =>
         {
-            var path = _restore.MakeTempPage(file, v, $"{v.FileName} · {VersionName(v)}");
+            var path = _restore.MakeTempPage(file, v, $"{v.FileName} · {VersionText.Name(v)}");
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             _status.Text = $"Opened in your browser: {path}";
         });
     }
-
-    private static string VersionName(VersionEntry v) => $"{v.Label ?? KindLabel(v.Kind)}, {v.Time.LocalDateTime:g}";
 
     /// <summary>Shows the two selected versions side by side, or the selected one next to the one before it.</summary>
     private void CompareInBrowser()
@@ -383,7 +336,7 @@ internal sealed class HistoryForm : Form
         if (CurrentFile is not { } file || VersionsToCompare(file) is not var (older, newer)) return;
         Try(() =>
         {
-            var path = _restore.MakeTempComparison(file, older, newer, VersionName);
+            var path = _restore.MakeTempComparison(file, older, newer, VersionText.Name);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             _status.Text = $"Opened in your browser: {path}";
         });
@@ -433,7 +386,7 @@ internal sealed class HistoryForm : Form
         var sel = SelectedVersions;
         if (sel.Count == 2) return sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]);
         if (sel.Count != 1) return null;
-        if (_store.ListVersions(file).SkipWhile(e => e.Id != sel[0].Id).Skip(1).FirstOrDefault() is { } prev) return (prev, sel[0]);
+        if (VersionComparer.Previous(_store.ListVersions(file), sel[0]) is { } prev) return (prev, sel[0]);
         _status.Text = "This is the oldest version; nothing to compare with.";
         return null;
     }
@@ -457,7 +410,7 @@ internal sealed class HistoryForm : Form
     private void EditLabel()
     {
         if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
-        using var dlg = new LabelDialog($"the {KindLabel(v.Kind).ToLowerInvariant()} from {v.Time.LocalDateTime:g}", v.Label, v.Pinned);
+        using var dlg = new LabelDialog($"the {VersionText.Kind(v.Kind).ToLowerInvariant()} from {v.Time.LocalDateTime:g}", v.Label, v.Pinned);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         Annotate(file, v, dlg.LabelText, dlg.Pinned);
     }

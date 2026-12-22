@@ -346,7 +346,7 @@ internal sealed class TrayApp : ApplicationContext
                 "None of the open worksheets had unsaved changes. Their history is intact.", ToolTipIcon.Warning, () => ShowHistory());
             return;
         }
-        var lines = string.Join("\n", withWork.Select(s => $"  • {s.File.DisplayName}: {DescribeVersion(s.Latest!)}"));
+        var lines = string.Join("\n", withWork.Select(s => $"  • {s.File.DisplayName}: {VersionText.Recovery(s.Latest!, DateTimeOffset.Now)}"));
         var text = $"Mathcad closed unexpectedly (exit code {code}). These worksheets had unsaved changes:\n\n{lines}\n\n" +
                    "Open these recovered versions in Mathcad now? They open as copies; your files are not changed. " +
                    "Use File > Save As in Mathcad to keep one, or restore it from Version history.";
@@ -377,24 +377,9 @@ internal sealed class TrayApp : ApplicationContext
         var withWork = sheets.Where(s => s.HadUnsavedChanges && s.Latest is not null).ToList();
         var detail = withWork.Count == 0
             ? "No open sheet has unsaved changes."
-            : string.Join("\n", withWork.Take(3).Select(s => $"{s.File.DisplayName}: {DescribeVersion(s.Latest!)}"));
+            : string.Join("\n", withWork.Take(3).Select(s => $"{s.File.DisplayName}: {VersionText.Recovery(s.Latest!, DateTimeOffset.Now)}"));
         Balloon("Mathcad is not responding", $"If it crashes, MathcadVCS will offer these versions:\n{detail}", ToolTipIcon.Warning,
             () => ShowHistory(withWork.FirstOrDefault()?.File));
-    }
-
-    private static string DescribeVersion(VersionEntry v)
-    {
-        var kind = v.Kind switch
-        {
-            VersionKind.LiveExtract => "save-free snapshot",
-            VersionKind.UserSave => "your last save",
-            VersionKind.Baseline => "the file as opened",
-            VersionKind.MathcadAutosave => "Mathcad autosave",
-            _ => "snapshot",
-        };
-        var age = DateTimeOffset.Now - v.Time;
-        var ago = age.TotalMinutes < 1 ? "under a minute ago" : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min ago" : $"at {v.Time.LocalDateTime:g}";
-        return $"{kind}, {ago}";
     }
 
     private void ToggleWarnings()

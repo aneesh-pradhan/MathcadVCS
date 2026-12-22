@@ -63,6 +63,19 @@ public sealed record DiffItem(ChangeKind Kind, DiffRegion? Before, DiffRegion? A
     public DiffRegion Any => After ?? Before!;
 }
 
+/// <summary>A change as shown in a list.</summary>
+/// <param name="Region">The kind of region (see <see cref="DiffRegion"/>); empty for moved regions.</param>
+/// <param name="Text">The region; for an edited one, as it was before.</param>
+public sealed record ChangeRow(ChangeKind Kind, string Region, string Text)
+{
+    /// <summary>For edited equations and text: as it is now.</summary>
+    public string? NewText { get; init; }
+    /// <summary>For plots and pictures: what is plotted, or what changed.</summary>
+    public string? Detail { get; init; }
+    /// <summary>The error Mathcad shows for the region now.</summary>
+    public string? Error { get; init; }
+}
+
 public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unchanged)
 {
     /// <summary>The regions that are the same in both sheets and in the same place.</summary>
@@ -75,29 +88,38 @@ public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unch
         : string.Join(", ", new[] { (ChangeKind.Changed, "changed"), (ChangeKind.Added, "added"), (ChangeKind.Removed, "removed"), (ChangeKind.Moved, "moved") }
             .Where(p => Count(p.Item1) > 0).Select(p => $"{Count(p.Item1)} {p.Item2}"));
 
-    /// <summary>The change list as lines of text: "+ added", "− removed", "~ before  →  after", "↕ moved".</summary>
-    public IEnumerable<string> Lines()
+    /// <summary>The change list, one row per change; moved regions share one row at the end.</summary>
+    public IEnumerable<ChangeRow> Rows()
     {
         foreach (var i in Items.Where(i => i.Kind != ChangeKind.Moved))
         {
-            var label = i.Any.Kind == "Equation" ? "" : $"[{(i.Any.Kind == "Text" ? "text" : i.Any.Kind)}] ";
-            yield return i.Kind switch
-            {
-                ChangeKind.Added => $"+ {label}{i.After!.Display}{Plotted(i.After)}{Err(i.After)}",
-                ChangeKind.Removed => $"− {label}{i.Before!.Display}{Plotted(i.Before)}",
-                _ when i.Before!.Graphic is { } g1 && i.After!.Graphic is { } g2 =>
-                    $"~ {label}{i.After.Display}: {WorksheetDiff.DescribeGraphicChange(i.Any.Kind, g1, g2)}",
-                _ => $"~ {label}{i.Before!.Display}   →   {i.After!.Display}{Err(i.After)}",
-            };
+            var row = new ChangeRow(i.Kind, i.Any.Kind, (i.Before ?? i.After)!.Display) { Error = i.After?.Error is { Length: > 0 } e ? e : null };
+            yield return i.Kind != ChangeKind.Changed ? row with { Detail = i.Any.Graphic?.PlotSummary }
+                : i.Before!.Graphic is { } g1 && i.After!.Graphic is { } g2
+                    ? row with { Text = i.After.Display, Detail = WorksheetDiff.DescribeGraphicChange(i.Any.Kind, g1, g2), Error = null }
+                    : row with { NewText = i.After!.Display };
         }
         var moved = Items.Where(i => i.Kind == ChangeKind.Moved).ToList();
         if (moved.Count > 0)
-            yield return $"↕ moved: {string.Join(", ", moved.Take(5).Select(m => Short(m.After!.Display)))}{(moved.Count > 5 ? $" and {moved.Count - 5} more" : "")}";
+            yield return new ChangeRow(ChangeKind.Moved, "",
+                string.Join(", ", moved.Take(5).Select(m => Short(m.After!.Display))) + (moved.Count > 5 ? $" and {moved.Count - 5} more" : ""));
 
-        static string Plotted(DiffRegion r) => r.Graphic?.PlotSummary is { } s ? $": {s}" : "";
-        static string Err(DiffRegion r) => r.Error is { Length: > 0 } e ? $"   ⚠ {e}" : "";
         static string Short(string s) => s.Length > 30 ? s[..29] + "…" : s;
     }
+
+    /// <summary>The change list as lines of text: "+ added", "− removed", "~ before  →  after", "↕ moved".</summary>
+    public IEnumerable<string> Lines() => Rows().Select(r =>
+    {
+        var text = (r.Region is "Equation" ? "" : $"[{(r.Region == "Text" ? "text" : r.Region)}] ") + r.Text +
+            (r.NewText is null ? "" : $"   →   {r.NewText}") + (r.Detail is null ? "" : $": {r.Detail}") + (r.Error is null ? "" : $"   ⚠ {r.Error}");
+        return r.Kind switch
+        {
+            ChangeKind.Added => $"+ {text}",
+            ChangeKind.Removed => $"− {text}",
+            ChangeKind.Moved => $"↕ moved: {r.Text}",
+            _ => $"~ {text}",
+        };
+    });
 
     /// <summary>Changes to plots and pictures, in page order, for showing their before/after pictures.</summary>
     public IEnumerable<DiffItem> GraphicChanges() =>

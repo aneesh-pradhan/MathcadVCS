@@ -12,7 +12,6 @@ namespace MathcadVCS.App.UI;
 internal sealed class GraphicChangesPanel : FlowLayoutPanel
 {
     private const int MaxThumbWidth = 280, MaxThumbHeight = 180;
-    private static readonly Color Changed = Color.FromArgb(230, 40, 40);
     private readonly List<Image> _images = [];
     private readonly ToolTip _tip = new();
 
@@ -134,15 +133,7 @@ internal sealed class GraphicChangesPanel : FlowLayoutPanel
             var pb = new int[db.Stride / 4 * b.Height];
             Marshal.Copy(da.Scan0, pa, 0, pa.Length);
             Marshal.Copy(db.Scan0, pb, 0, pb.Length);
-            differing = 0;
-            for (var i = 0; i < pb.Length; i++)
-            {
-                if (pa[i] == pb[i]) continue;
-                differing++;
-                var c = Color.FromArgb(pb[i]);
-                // Blend toward red, keeping a hint of the original so lines stay readable.
-                pb[i] = Color.FromArgb(255, (c.R + 3 * Changed.R) / 4, (c.G + 3 * Changed.G) / 4, (c.B + 3 * Changed.B) / 4).ToArgb();
-            }
+            differing = PictureDiff.Mark(pa, pb);
             Marshal.Copy(pb, 0, db.Scan0, pb.Length);
         }
         finally
@@ -150,14 +141,14 @@ internal sealed class GraphicChangesPanel : FlowLayoutPanel
             a.UnlockBits(da);
             b.UnlockBits(db);
         }
+        var note = PictureDiff.Describe(differing, a.Width * a.Height);
         if (differing == 0)
         {
             b.Dispose();
-            return (null, "The stored pictures are identical; the change is in settings the picture doesn't show.");
+            return (null, note);
         }
         _images.Add(b);
-        var share = 100.0 * differing / (a.Width * a.Height);
-        return (b, $"{differing:N0} pixels differ ({(share < 0.1 ? "<0.1" : share.ToString("0.#"))}% of the picture).");
+        return (b, note);
     }
 
     private static void OpenFullSize(Image image)
