@@ -110,7 +110,7 @@ internal sealed class HistoryForm : Form
             right.SplitterDistance = Math.Max(120, right.Height * 11 / 20);
         };
 
-        _files.SelectedIndexChanged += (_, _) => LoadVersions();
+        _files.SelectedIndexChanged += (_, _) => { if (!_relabeling) LoadVersions(); };
         _versions.SelectedIndexChanged += (_, _) => UpdateSelection();
         _versions.DoubleClick += (_, _) => OpenCopy();
         _open.Click += (_, _) => OpenCopy();
@@ -129,6 +129,9 @@ internal sealed class HistoryForm : Form
         UpdateSelection();
     }
 
+    /// <summary>A sheet's label is being replaced; the selection isn't really changing.</summary>
+    private bool _relabeling;
+
     private TrackedFile? CurrentFile => (_files.SelectedItem as FileItem)?.File;
 
     private List<VersionEntry> SelectedVersions =>
@@ -139,26 +142,46 @@ internal sealed class HistoryForm : Form
         var keep = select?.Key ?? CurrentFile?.Key;
         _files.BeginUpdate();
         _files.Items.Clear();
-        foreach (var f in _store.ListTracked())
-        {
-            var versions = _store.ListVersions(f);
-            var pinned = versions.Count(v => v.Pinned);
-            // Mathcad reuses "Untitled:1" and so on; each unsaved sheet has its own history, told apart by date.
-            var name = RestoreService.IsUntitled(f.SourcePath) && versions.Count > 0
-                ? $"{f.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : f.DisplayName;
-            _files.Items.Add(new FileItem(f, $"{name}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})"));
-        }
+        foreach (var f in _store.ListTracked()) _files.Items.Add(ItemFor(f));
         _files.EndUpdate();
         var idx = _files.Items.Cast<FileItem>().ToList().FindIndex(i => i.File.Key == keep);
         if (idx < 0 && _files.Items.Count > 0) idx = 0;
         if (idx >= 0) _files.SelectedIndex = idx; else LoadVersions();
     }
 
+    private FileItem ItemFor(TrackedFile f)
+    {
+        var versions = _store.ListVersions(f);
+        var pinned = versions.Count(v => v.Pinned);
+        // Mathcad reuses "Untitled:1" and so on; each unsaved sheet has its own history, told apart by date.
+        var name = RestoreService.IsUntitled(f.SourcePath) && versions.Count > 0
+            ? $"{f.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : f.DisplayName;
+        return new FileItem(f, $"{name}  ({versions.Count}{(pinned > 0 ? $", {pinned} pinned" : "")})");
+    }
+
+    /// <summary>Updates the version count shown for a sheet, without touching what is selected.</summary>
+    private void Relabel(int index, TrackedFile file)
+    {
+        var selected = _files.SelectedIndex;
+        _relabeling = true;
+        try
+        {
+            _files.Items[index] = ItemFor(file);
+            _files.SelectedIndex = selected;
+        }
+        finally { _relabeling = false; }
+    }
+
     public void OnVersionStored(TrackedFile file, VersionEntry entry)
     {
         if (!Visible) return;
-        if (CurrentFile?.Key == file.Key) LoadVersions();
-        else if (!_files.Items.Cast<FileItem>().Any(i => i.File.Key == file.Key)) Reload();
+        var index = _files.Items.Cast<FileItem>().ToList().FindIndex(i => i.File.Key == file.Key);
+        if (index < 0) Reload();
+        else
+        {
+            Relabel(index, file);
+            if (CurrentFile?.Key == file.Key) LoadVersions();
+        }
         _status.Text = $"New {entry.Kind} of {file.DisplayName} at {entry.Time:T}";
     }
 
