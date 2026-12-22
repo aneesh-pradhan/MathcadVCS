@@ -41,6 +41,7 @@ internal sealed class HistoryForm : Form
     private readonly ToolStripMenuItem _menuLabel = new("Label…") { ShortcutKeyDisplayString = "F2" };
     private readonly ToolStripMenuItem _menuPin = new("Pin");
     private readonly ToolStripMenuItem _menuView = new("View in browser");
+    private readonly ToolStripMenuItem _menuCompare = new("Compare with previous in browser");
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
     public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths,
@@ -74,6 +75,7 @@ internal sealed class HistoryForm : Form
             _menuLabel, _menuPin, new ToolStripSeparator(),
             new ToolStripMenuItem("Open copy in Mathcad", null, (_, _) => OpenCopy()),
             _menuView,
+            _menuCompare,
             new ToolStripMenuItem("Save copy as…", null, (_, _) => SaveCopyAs()),
             new ToolStripMenuItem("Restore to original…", null, (_, _) => RestoreSelected()),
             new ToolStripMenuItem("Show file", null, (_, _) => Reveal()),
@@ -117,8 +119,9 @@ internal sealed class HistoryForm : Form
         _versions.SelectedIndexChanged += (_, _) => UpdateSelection();
         _versions.DoubleClick += (_, _) => OpenCopy();
         _open.Click += (_, _) => OpenCopy();
-        _view.Click += (_, _) => ViewInBrowser();
+        _view.Click += (_, _) => { if (SelectedVersions.Count == 2) CompareInBrowser(); else ViewInBrowser(); };
         _menuView.Click += (_, _) => ViewInBrowser();
+        _menuCompare.Click += (_, _) => CompareInBrowser();
         _saveAs.Click += (_, _) => SaveCopyAs();
         _restoreBtn.Click += (_, _) => RestoreSelected();
         _compare.Click += (_, _) => CompareSelected();
@@ -259,7 +262,9 @@ internal sealed class HistoryForm : Form
         var sel = SelectedVersions;
         var file = CurrentFile;
         _open.Enabled = _saveAs.Enabled = _reveal.Enabled = _labelBtn.Enabled = _pinBtn.Enabled = _menuLabel.Enabled = _menuPin.Enabled = sel.Count == 1;
-        _view.Enabled = _menuView.Enabled = sel is [var one] && WebReader.CanShow(one.FileName);
+        _view.Enabled = sel.Count is 1 or 2 && sel.All(v => WebReader.CanShow(v.FileName));
+        _view.Text = sel.Count == 2 ? "Compare in browser" : "View in browser";
+        _menuView.Enabled = _menuCompare.Enabled = sel.Count == 1 && _view.Enabled;
         _pinBtn.Text = _menuPin.Text = sel is [{ Pinned: true }] ? "Unpin" : "Pin";
         _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) &&
                               !_settings.IsMathcadAutosaveFile(file.SourcePath);
@@ -364,7 +369,21 @@ internal sealed class HistoryForm : Form
         if (CurrentFile is not { } file || SelectedVersions is not [var v] || !WebReader.CanShow(v.FileName)) return;
         Try(() =>
         {
-            var path = _restore.MakeTempPage(file, v, $"{v.FileName} · {v.Label ?? KindLabel(v.Kind)}, {v.Time.LocalDateTime:g}");
+            var path = _restore.MakeTempPage(file, v, $"{v.FileName} · {VersionName(v)}");
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            _status.Text = $"Opened in your browser: {path}";
+        });
+    }
+
+    private static string VersionName(VersionEntry v) => $"{v.Label ?? KindLabel(v.Kind)}, {v.Time.LocalDateTime:g}";
+
+    /// <summary>Shows the two selected versions side by side, or the selected one next to the one before it.</summary>
+    private void CompareInBrowser()
+    {
+        if (CurrentFile is not { } file || VersionsToCompare(file) is not var (older, newer)) return;
+        Try(() =>
+        {
+            var path = _restore.MakeTempComparison(file, older, newer, VersionName);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             _status.Text = $"Opened in your browser: {path}";
         });
@@ -408,20 +427,20 @@ internal sealed class HistoryForm : Form
         });
     }
 
+    /// <summary>The two selected versions, or the selected one and the one before it; null (and says so) if there is none.</summary>
+    private (VersionEntry Older, VersionEntry Newer)? VersionsToCompare(TrackedFile file)
+    {
+        var sel = SelectedVersions;
+        if (sel.Count == 2) return sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]);
+        if (sel.Count != 1) return null;
+        if (_store.ListVersions(file).SkipWhile(e => e.Id != sel[0].Id).Skip(1).FirstOrDefault() is { } prev) return (prev, sel[0]);
+        _status.Text = "This is the oldest version; nothing to compare with.";
+        return null;
+    }
+
     private void CompareSelected()
     {
-        if (CurrentFile is not { } file) return;
-        var sel = SelectedVersions;
-        VersionEntry older, newer;
-        if (sel.Count == 2) { (older, newer) = sel[0].Time <= sel[1].Time ? (sel[0], sel[1]) : (sel[1], sel[0]); }
-        else if (sel.Count == 1)
-        {
-            var all = _store.ListVersions(file);
-            var prev = all.SkipWhile(e => e.Id != sel[0].Id).Skip(1).FirstOrDefault();
-            if (prev is null) { _status.Text = "This is the oldest version; nothing to compare with."; return; }
-            (older, newer) = (prev, sel[0]);
-        }
-        else return;
+        if (CurrentFile is not { } file || VersionsToCompare(file) is not var (older, newer)) return;
         Try(() =>
         {
             var left = _restore.MakeTempCopy(file, older);

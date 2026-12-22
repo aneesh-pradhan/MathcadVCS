@@ -56,6 +56,7 @@ your work.
   size. From the window you can also:
   - open any version as a copy in Mathcad;
   - **view** a version in your browser, without Mathcad (see [below](#reading-a-sheet-in-a-browser));
+  - **compare** two versions side by side in your browser, with every change marked;
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
   - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view;
@@ -127,7 +128,11 @@ sheet on it: `.xmcd`, `.xmcdz`, or a stored version (`.xmcd.gz`). It is one page
 policy blocks all network requests, so a sheet can't leave the browser.
 
 *View in browser* in the history window opens a version in this reader: it writes a copy of the page with the sheet inside to
-`%TEMP%\MathcadVCS`, where it is deleted after 7 days.
+`%TEMP%\MathcadVCS`, where it is deleted after 7 days. With two versions selected the button becomes *Compare in browser*
+(for one version, right-click it and choose *Compare with previous in browser*). The older version is on the left and the
+newer on the right, with added regions green, removed ones red and edited ones yellow. Both sides scroll together, and
+clicking an entry in the list of changes goes to it. Regions that only moved are listed but not colored. Sheets in the
+older Mathcad 12 and 13 formats can be viewed but not compared.
 
 - Text, equations and pictures are laid out where Mathcad put them, and areas open and close. Equations are typeset
   from the sheet's XML, or can be shown as Mathcad drew them.

@@ -48,16 +48,19 @@ nav input[type=search] { width: 100%; padding: 6px 9px; border: 1px solid var(--
 #outline .none { padding: 8px 12px; color: var(--soft); }
 
 main { position: relative; overflow: auto; padding: 24px; }
-#sheet { position: relative; background: #fff; color: #000; margin: 0 auto; box-shadow: 0 1px 4px #0003; color-scheme: light; }
-#sheet.drop, main.drop { outline: 3px dashed var(--accent); outline-offset: -8px; }
+.sheet { position: relative; background: #fff; color: #000; margin: 0 auto; box-shadow: 0 1px 4px #0003; color-scheme: light; }
+main.drop { outline: 3px dashed var(--accent); outline-offset: -8px; }
 .r { position: absolute; }
 .r.math, .inline { white-space: nowrap; }
 .r.bordered { outline: 1px solid #000; }
 .r.bad { outline: 1px solid #c62828; outline-offset: 3px; }
 .r.off { opacity: .45; }
-.r.target { outline: 2px solid var(--accent); outline-offset: 4px; }
+.r.target, .inline.target { outline: 2px solid var(--accent); outline-offset: 4px; }
 .r.isuse { box-shadow: 0 0 0 4px #ffe48a; background: #ffe48a; }
 .r.isdef { box-shadow: 0 0 0 4px #b9e6cd; background: #b9e6cd; }
+.isadded { box-shadow: 0 0 0 4px #b9e6cd; background: #b9e6cd; }
+.isremoved { box-shadow: 0 0 0 4px #f6c5bf; background: #f6c5bf; }
+.ischanged { box-shadow: 0 0 0 4px #ffe48a; background: #ffe48a; }
 .r img { display: block; }
 .break { position: absolute; left: 0; right: 0; border-top: 1px dashed #9aa69d; }
 .area { position: absolute; left: 0; right: 0; }
@@ -80,6 +83,23 @@ math mtable.program { border-left: 1.5px solid currentColor; padding-left: .3em;
 math mtable.program mtd { text-align: left; padding: .2em 0; }
 math mtable.m mtd { padding: .28em .4em; }
 
+/* Two versions side by side */
+.compare main { overflow: hidden; padding: 0; }
+#compare { height: 100%; display: grid; grid: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
+#compare section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#compare section + section { border-left: 1px solid var(--line); }
+#compare h2 { margin: 0; padding: 6px 14px; font-size: 13px; font-weight: 600; background: var(--bar); border-bottom: 1px solid var(--line); }
+.pane { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.compare math mi[data-n] { cursor: auto; color: inherit; text-decoration: none; }
+#outline .change { white-space: normal; display: grid; grid-template-columns: 1.1em minmax(0, 1fr); gap: 0 4px; padding: 6px 12px; overflow-wrap: anywhere; }
+#outline .change > * { grid-column: 2; }
+#outline .change > b { grid-column: 1; font-family: "Segoe UI", system-ui, sans-serif; }
+#outline .change .old { color: var(--soft); text-decoration: line-through; }
+#outline .change small { font: 12px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--soft); }
+#outline .change .problem { color: var(--error); }
+#outline summary { padding: 12px 12px 6px; font-weight: 600; cursor: pointer; }
+#outline details ul { margin: 0; padding: 0; list-style: none; }
+
 #trace { position: fixed; bottom: 18px; left: calc(50% + 150px); transform: translateX(-50%); z-index: 5; width: max-content; max-width: calc(100vw - 340px); box-shadow: 0 2px 8px #0003; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px 6px 14px; background: var(--bar); border: 1px solid var(--line); border-radius: 4px; }
 #trace b { font: 600 17px Cambria, "Times New Roman", serif; }
 #notice { max-width: 34em; margin: 12vh auto; }
@@ -94,11 +114,14 @@ math mtable.m mtd { padding: .28em .4em; }
   body.outline nav { display: flex; grid-row: 2; grid-column: 1; z-index: 10; }
   main { grid-row: 2; grid-column: 1; padding: 12px 12px 72px; }
   #trace { left: 50%; max-width: calc(100vw - 24px); }
+  .compare main { padding: 0; }
+  #compare { grid: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+  #compare section + section { border-left: 0; border-top: 1px solid var(--line); }
 }
 @media print {
   header, nav, #trace { display: none !important; }
-  body, main { display: block; height: auto; overflow: visible; padding: 0; background: none; }
-  #sheet { box-shadow: none; zoom: 1 !important; }
+  body, main, .compare main, #compare, #compare section, .pane { display: block; height: auto; overflow: visible; padding: 0; background: none; }
+  .sheet { box-shadow: none; zoom: 1 !important; }
 }
 </style>
 </head>
@@ -127,7 +150,8 @@ math mtable.m mtd { padding: .28em .4em; }
 <main id="main" tabindex="-1">
   <div id="trace" role="status" hidden></div>
   <div id="notice"></div>
-  <div id="sheet" hidden></div>
+  <div id="sheet" class="sheet" hidden></div>
+  <div id="compare" hidden></div>
 </main>
 
 <script type="text/plain" id="sample">
@@ -179,6 +203,7 @@ function el(tag, props = {}, ...children) {
 
 /* ---------- Reading files ---------- */
 
+const WORKSHEET = /<(\w+:)?worksheet\s/;
 async function inflate(bytes, format) {
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))).arrayBuffer());
 }
@@ -194,7 +219,7 @@ async function unzip(bytes) {
     const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
     const raw = bytes.subarray(start, start + size);
     const data = method === 8 ? await inflate(raw, "deflate-raw") : raw;
-    if (new TextDecoder().decode(data.subarray(0, 4000)).includes("<worksheet")) return data;
+    if (WORKSHEET.test(new TextDecoder().decode(data.subarray(0, 4000)))) return data;
     at += 46 + v.getUint16(at + 28, true) + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
   }
   throw new Error("There is no Mathcad 12–15 worksheet in it. Mathcad Prime files (.mcdx) can't be read here.");
@@ -204,7 +229,7 @@ async function readSheet(bytes) {
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await inflate(bytes, "gzip"); // a version from MathcadVCS's history
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) bytes = await unzip(bytes);
   const text = new TextDecoder().decode(bytes);
-  if (!text.includes("<worksheet")) {
+  if (!WORKSHEET.test(text)) {
     throw new Error(text.startsWith(".MCAD") ? "This is a sheet from Mathcad 11 or earlier (.mcd). Open it in Mathcad 15 and save it as .xmcd."
       : "This isn't a Mathcad 12–15 worksheet. Mathcad Prime files (.mcdx) can't be read here either.");
   }
@@ -607,6 +632,7 @@ class Sheet {
     this.pageWidth = num(page?.getAttribute("page-width"), 612) - num(margins?.getAttribute("left"), 72) - num(margins?.getAttribute("right"), 72);
     this.title = kid(find("metadata", "userData"), "title")?.textContent.trim();
     this.regions = find("regions");
+    this.nodes = new Map(); // what shows each <region>
   }
 
   async load() {
@@ -636,6 +662,7 @@ class Sheet {
         line.style.top = box.top * PX + 16 + "px";
         line.dataset.top = box.top;
         host.append(line);
+        this.nodes.set(r, line);
         continue;
       }
       if (content.localName === "area") { bottom = Math.max(bottom, box.top + 24, this.area(content, box, host)); continue; }
@@ -644,6 +671,7 @@ class Sheet {
       node.style.top = box.top * PX + 16 + "px";
       node.dataset.top = box.top;
       host.append(node);
+      this.nodes.set(r, node);
       if (box.width < 3000) right = Math.max(right, box.left + box.width);
       bottom = Math.max(bottom, box.top + box.height);
     }
@@ -685,6 +713,7 @@ class Sheet {
       if (n.area && n.area.open !== n.area.wasOpen) shift += (n.area.open ? 1 : -1) * n.area.height;
     }
     host.style.height = (this.bottom + shift) * PX + 64 + "px";
+    anchors = null;
   }
 
   region(r, content, box) {
@@ -843,6 +872,7 @@ class Sheet {
           node.className = "inline";
           node.append(drawn);
         } else if (url) { node = el("img", { src: url, alt: "" }); node.style.width = num(a("width")) * PX + "px"; node.style.display = "inline"; }
+        this.nodes.set(e, node);
         return node;
       }
     }
@@ -886,6 +916,9 @@ class Sheet {
 /* ---------- The page ---------- */
 
 let sheet = null, current = null;
+let older = null, changes = null; // while comparing: the sheet on the left, and how the one on the right (sheet) differs
+let anchors = null; // where the two correspond; worked out when needed
+const shown = () => [older, sheet].filter(Boolean);
 
 function notice(title, text, sample = true) {
   $("notice").replaceChildren(el("h1", { textContent: title }), el("p", { textContent: text }),
@@ -896,6 +929,7 @@ function notice(title, text, sample = true) {
 
 async function open(bytes, name) {
   let next;
+  endComparison();
   try { next = await new Sheet(await readSheet(bytes)).load(); }
   catch (error) {
     sheet?.dispose();
@@ -939,6 +973,7 @@ function show(name) {
 }
 
 function outline() {
+  if (changes) return listChanges();
   const query = $("search").value.trim().toLowerCase(), errors = $("errorsOnly").getAttribute("aria-pressed") === "true";
   const top = i => { let y = 0; for (let n = i.node; n && n !== $("sheet"); n = n.parentElement) y += +(n.dataset.top || 0); return y; };
   const found = (sheet?.items ?? []).filter(i => i.text && (!errors || i.error) && (!query || i.text.toLowerCase().includes(query)))
@@ -953,16 +988,149 @@ function outline() {
   if (sheet && !found.length) $("outline").append(el("li", { className: "none", textContent: query ? `Nothing in this sheet contains “${$("search").value.trim()}”.` : "This sheet is empty." }));
 }
 
-function go(item) {
-  current?.node.classList.remove("target");
+/** Marks an item, or a change shown by up to two nodes, and opens the areas it is in. */
+function mark(item, nodes) {
+  for (const n of document.querySelectorAll(".target")) n.classList.remove("target");
   current?.entry?.classList.remove("now");
   current = item;
-  for (let n = item.node.parentElement; n && n !== $("sheet"); n = n.parentElement) n.area?.show();
-  item.node.classList.add("target");
+  for (const node of nodes) {
+    for (let n = node.parentElement; n; n = n.parentElement) n.area?.show();
+    node.classList.add("target");
+  }
   item.entry?.classList.add("now");
   document.body.classList.remove("outline");
   $("outlineToggle").setAttribute("aria-expanded", "false");
+}
+
+function go(item) {
+  mark(item, [item.node]);
   item.node.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
+/* ----- Two versions side by side ----- */
+
+function endComparison() {
+  if (changes) { sheet?.dispose(); older?.dispose(); sheet = current = null; }
+  older = changes = anchors = null;
+  document.body.classList.remove("compare");
+  $("compare").replaceChildren();
+  $("compare").hidden = true;
+  $("search").placeholder = "Find in this sheet";
+}
+
+/** a and b: { bytes, name } of the older and the newer version. diff: what MathcadVCS found, by region number. */
+async function compare(a, b, diff) {
+  const [left, right] = await Promise.all([a, b].map(async s => new Sheet(await readSheet(s.bytes)).load()));
+  older = left; sheet = right; changes = diff;
+  document.body.classList.add("compare");
+  document.title = `Changes: ${a.name} → ${b.name}`;
+  $("name").replaceChildren("Changes", el("small", { textContent: diff.summary }));
+  $("search").placeholder = "Find in the changes";
+  $("notice").hidden = $("sheet").hidden = $("errorsOnly").hidden = true;
+  $("compare").hidden = $("zoom").hidden = false;
+  $("zoom").value = "fit";
+  $("compare").replaceChildren(...[[older, a.name, "Older"], [sheet, b.name, "Newer"]].map(([s, name, which]) => {
+    s.host = el("div", { className: "sheet" });
+    s.pane = el("div", { className: "pane", tabIndex: 0 }, s.host);
+    s.pane.setAttribute("aria-label", `${which}: ${name}`);
+    s.pane.onscroll = () => follow(s);
+    return el("section", {}, el("h2", { textContent: name }), s.pane);
+  }));
+  for (const s of shown()) {
+    s.render(s.host);
+    s.numbered = [...s.regions?.getElementsByTagNameNS("*", "region") ?? []].map(r => {
+      while (r && !s.nodes.has(r)) r = r.parentElement; // else the region it is in
+      return s.nodes.get(r);
+    });
+  }
+  for (const c of diff.changes) {
+    c.nodes = [older.numbered[c.before?.index], sheet.numbered[c.after?.index]];
+    if (c.kind === "moved") continue; // inserting a line moves everything below it
+    for (const n of c.nodes) {
+      if (!n) continue;
+      n.classList.add("is" + c.kind);
+      n.title = [c.kind[0].toUpperCase() + c.kind.slice(1), c.detail, n.title].filter(Boolean).join("\n");
+    }
+  }
+  $("mode").hidden = !shown().some(s => s.items.some(i => i.picture));
+  setMode();
+  setZoom();
+  listChanges();
+}
+
+function listChanges() {
+  const query = $("search").value.trim().toLowerCase();
+  const words = c => [c.before?.text, c.after?.text, c.detail, c.after?.error].filter(Boolean).join("\n");
+  const found = changes.changes.filter(c => words(c).toLowerCase().includes(query));
+  const line = (text, cls = "") => el("span", { className: cls, textContent: text.slice(0, 300) });
+  const entry = c => {
+    const b = el("button", { title: words(c).slice(0, 600), onclick: () => goToChange(c) }), equation = c.type === "Equation";
+    b.className = `change${equation ? " math" : ""}${c === current ? " now" : ""}`;
+    b.append(el("b", { textContent: { added: "+", removed: "−", changed: "~", moved: "↕" }[c.kind], ariaLabel: c.kind }));
+    // Plots and pictures are named by where they are: "plot below …".
+    if (!equation && c.type !== "Text") b.append(line(`${c.type} ${(c.after ?? c.before).text}`));
+    else if (c.kind === "changed") b.append(line(c.before.text, "old"), line(c.after.text));
+    else b.append(line((c.after ?? c.before).text));
+    if (c.detail) b.append(el("small", { textContent: c.detail }));
+    if (c.after?.error && c.kind !== "moved") b.append(el("small", { className: "problem", textContent: "⚠ " + c.after.error }));
+    c.entry = b;
+    return el("li", {}, b);
+  };
+  const moved = found.filter(c => c.kind === "moved");
+  $("outline").replaceChildren(...found.filter(c => c.kind !== "moved").map(entry),
+    ...moved.length ? [el("li", {}, el("details", { open: !!query || current?.kind === "moved" }, el("summary", { textContent: `Moved (${moved.length})` }), el("ul", {}, ...moved.map(entry))))] : []);
+  if (!found.length) $("outline").append(el("li", { className: "none", textContent: query ? `No change contains “${$("search").value.trim()}”.` : changes.summary }));
+}
+
+/** How far down its pane's content a node is, in pixels. */
+const depth = (s, node) => node.getBoundingClientRect().top - s.pane.getBoundingClientRect().top + s.pane.scrollTop;
+
+/** Pairs of depths where the sheets show the same thing, increasing on both sides; scrolling is interpolated between them. */
+function corresponding() {
+  if (anchors) return anchors;
+  const pairs = [...changes.same, ...changes.changes.filter(c => c.before && c.after).map(c => [c.before.index, c.after.index])]
+    .map(([a, b]) => [older.numbered[a], sheet.numbered[b]]).filter(p => p.every(n => n?.offsetParent))
+    .map(([a, b]) => [depth(older, a), depth(sheet, b)]).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  // A region dragged past others would make one side jump back: keep the longest run that increases on both sides.
+  const ends = [], back = [];
+  pairs.forEach((p, i) => {
+    let lo = 0, hi = ends.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (pairs[ends[mid]][1] < p[1]) lo = mid + 1; else hi = mid; }
+    back[i] = ends[lo - 1];
+    ends[lo] = i;
+  });
+  const kept = [];
+  for (let i = ends.at(-1); i !== undefined; i = back[i]) if (pairs[i][0] < (kept[0]?.[0] ?? Infinity)) kept.unshift(pairs[i]);
+  return anchors = [[0, 0], ...kept.filter(p => p[0] > 0 && p[1] > 0), [Infinity, Infinity]];
+}
+
+/** Scrolls the other pane so that the middle of both shows the same part of the sheet. */
+function follow(s, always = false) {
+  if (!changes || !always && Math.abs(s.pane.scrollTop - (s.put ?? -9)) < 2) return; // we scrolled this one ourselves
+  s.put = null;
+  const other = s === older ? sheet : older, from = s === older ? 0 : 1, to = 1 - from;
+  const points = corresponding(), y = s.pane.scrollTop + s.pane.clientHeight / 2;
+  const next = points.findIndex(p => p[from] > y), a = points[next - 1], b = points[next];
+  const at = b[from] === Infinity ? a[to] + y - a[from] : a[to] + (y - a[from]) / (b[from] - a[from]) * (b[to] - a[to]);
+  scrollPane(other, at - other.pane.clientHeight / 2);
+}
+function scrollPane(s, top) {
+  s.pane.scrollTop = top;
+  s.put = s.pane.scrollTop;
+}
+
+function goToChange(c) {
+  mark(c, c.nodes.filter(Boolean));
+  const present = [older, sheet].flatMap((s, i) => c.nodes[i] ? [[s, c.nodes[i]]] : []);
+  for (const [s, node] of present) {
+    const height = s.pane.clientHeight;
+    scrollPane(s, depth(s, node) - height / 2 + Math.min(node.getBoundingClientRect().height / 2, height / 3));
+  }
+  if (present.length === 1) {
+    const [s] = present[0];
+    follow(s, true);
+    s.put = s.pane.scrollTop;
+  }
 }
 
 /** Marks where a name is defined and used. */
@@ -986,15 +1154,18 @@ function trace(name) {
 
 function setMode() {
   const stored = $("mode").value === "stored";
-  for (const i of sheet?.items ?? []) {
-    if (!i.picture) continue;
-    sheet.usePicture(i, stored || i.pictureOnly);
+  for (const s of shown()) {
+    for (const i of s.items) if (i.picture) s.usePicture(i, stored || i.pictureOnly);
+    s.align();
   }
-  sheet?.align();
 }
 function setZoom() {
-  const v = $("zoom").value, width = parseFloat($("sheet").style.width);
-  $("sheet").style.zoom = v === "fit" ? Math.min(2, ($("main").clientWidth - 48) / width) : v;
+  const v = $("zoom").value;
+  for (const { host, pane } of shown()) {
+    const room = pane ? pane.clientWidth - 32 : $("main").clientWidth - 48;
+    host.style.zoom = v === "fit" ? Math.min(2, room / parseFloat(host.style.width)) : v;
+  }
+  anchors = null;
 }
 
 async function openSample() {
@@ -1021,9 +1192,10 @@ addEventListener("dragleave", e => { if (!e.relatedTarget) $("main").classList.r
 addEventListener("drop", e => { e.preventDefault(); $("main").classList.remove("drop"); openFile(e.dataTransfer.files[0]); });
 
 if (innerWidth < 800) $("zoom").value = "fit";
-// MathcadVCS puts a version from its history in the page.
-const given = $("given");
-if (given) open(Uint8Array.from(atob(given.textContent), c => c.charCodeAt(0)), given.dataset.name);
+// MathcadVCS puts a version from its history in the page, or two to compare.
+const [given, before, after] = ["given", "older", "newer"].map(id => $(id) && { bytes: Uint8Array.from(atob($(id).textContent), c => c.charCodeAt(0)), name: $(id).dataset.name });
+if (given) open(given.bytes, given.name);
+else if (before) compare(before, after, JSON.parse($("changes").textContent)).catch(error => { endComparison(); notice("These versions couldn't be compared", error.message); });
 else notice("Read a Mathcad 15 sheet without Mathcad", "Open an .xmcd or .xmcdz file, or drop one here. The sheet is read in this browser tab and is never uploaded. You can search it, see its equation errors, and click a variable to see where it is defined and used.");
 </script>
 </body>

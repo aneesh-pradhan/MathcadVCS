@@ -44,9 +44,22 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     public string MakeTempPage(TrackedFile file, VersionEntry version, string name)
     {
         var path = TempPath(version, ".html");
-        AtomicWrite(path, Encoding.UTF8.GetBytes(WebReader.Page(store.ReadVersion(file, version), name)));
+        AtomicWrite(path, Encoding.UTF8.GetBytes(WebReader.Page(ForReader(file, version, name))));
         return path;
     }
+
+    /// <summary>A temp-folder web page that shows two stored versions side by side.</summary>
+    /// <param name="name">What to call each version.</param>
+    public string MakeTempComparison(TrackedFile file, VersionEntry older, VersionEntry newer, Func<VersionEntry, string> name)
+    {
+        var page = WebReader.ComparePage(ForReader(file, older, name(older)), ForReader(file, newer, name(newer)));
+        var path = Path.Combine(TempDir, $"{Path.GetFileNameWithoutExtension(newer.FileName)} ({older.Time:yyyy-MM-dd HH.mm.ss} to {newer.Time:yyyy-MM-dd HH.mm.ss}).html");
+        AtomicWrite(path, Encoding.UTF8.GetBytes(page));
+        return path;
+    }
+
+    private ReaderSheet ForReader(TrackedFile file, VersionEntry version, string name) =>
+        new(store.ReadVersion(file, version), Path.GetExtension(version.FileName), name);
 
     private string TempPath(VersionEntry version, string extension) =>
         Path.Combine(TempDir, $"{Path.GetFileNameWithoutExtension(version.FileName)} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){extension}");

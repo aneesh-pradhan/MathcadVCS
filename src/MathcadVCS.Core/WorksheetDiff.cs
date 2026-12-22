@@ -27,6 +27,9 @@ public sealed record DiffRegion(string Kind, string Display, string Key, double 
 
     /// <summary>For equations and text: a hash of Mathcad's stored picture of the region, or null if it has none.</summary>
     public string? DrawingHash { get; init; }
+
+    /// <summary>Which region of the sheet this is, counting every &lt;region&gt; element in document order from 0.</summary>
+    public int Index { get; init; } = -1;
 }
 
 /// <summary>
@@ -62,6 +65,9 @@ public sealed record DiffItem(ChangeKind Kind, DiffRegion? Before, DiffRegion? A
 
 public sealed record WorksheetDiffResult(IReadOnlyList<DiffItem> Items, int Unchanged)
 {
+    /// <summary>The regions that are the same in both sheets and in the same place.</summary>
+    public IReadOnlyList<(DiffRegion Before, DiffRegion After)> Same { get; init; } = [];
+
     public int Count(ChangeKind k) => Items.Count(i => i.Kind == k);
 
     public string Summary =>
@@ -122,7 +128,7 @@ public static partial class WorksheetDiff
         var before = older.ToList();
         var after = newer.ToList();
         var items = new List<DiffItem>();
-        var unchanged = 0;
+        var same = new List<(DiffRegion Before, DiffRegion After)>();
         var redrawn = new List<(DiffRegion Before, DiffRegion After)>();
         var (samePictures, comparedPictures) = (0, 0);
 
@@ -140,7 +146,7 @@ public static partial class WorksheetDiff
             }
             if (a.Kind is "plot" or Plot3DKind && (PictureDiffers(b.Graphic, a.Graphic) || Resized(a.Kind, b.Graphic!, a.Graphic!)))
                 redrawn.Add((b, a)); // decided below, once the changed equations are known
-            else if (Distance(a, b) <= SamePlace) unchanged++;
+            else if (Distance(a, b) <= SamePlace) same.Add((b, a));
             else items.Add(new DiffItem(ChangeKind.Moved, b, a));
         }
 
@@ -183,12 +189,12 @@ public static partial class WorksheetDiff
                     ((sameRenderer && !resized) || (affected.Count > 0 && (a.Uses is null || a.Uses.Any(affected.Contains))));
                 if (dataChanged || resized)
                     items.Add(new DiffItem(ChangeKind.Changed, b, a with { Graphic = a.Graphic! with { DataChanged = dataChanged } }));
-                else if (Distance(a, b) <= SamePlace) unchanged++;
+                else if (Distance(a, b) <= SamePlace) same.Add((b, a));
                 else items.Add(new DiffItem(ChangeKind.Moved, b, a));
             }
         }
         var ordered = items.OrderBy(i => i.Kind == ChangeKind.Moved).ThenBy(i => i.Any.Top).ThenBy(i => i.Any.Left).ToList();
-        return new WorksheetDiffResult(ordered, unchanged);
+        return new WorksheetDiffResult(ordered, same.Count) { Same = same };
     }
 
     private static bool PictureDiffers(GraphicInfo? before, GraphicInfo? after) =>
@@ -256,10 +262,11 @@ public static partial class WorksheetDiff
         if (root is null || root.Name != Ws + "worksheet") throw new InvalidDataException("Not a Mathcad 14/15 XML worksheet.");
         var list = new List<DiffRegion>();
         var items = new BinaryItems(root.Element(Ws + "binaryContent"));
-        foreach (var region in root.Element(Ws + "regions")?.Descendants(Ws + "region") ?? [])
+        foreach (var (index, region) in (root.Element(Ws + "regions")?.Descendants(Ws + "region") ?? []).Index())
         {
             var content = region.Elements().FirstOrDefault(e => e.Name.LocalName is not ("metadata" or "indexes" or "rendering"));
             if (content is null) continue;
+            var count = list.Count;
             var left = Num(region.Attribute("left")?.Value);
             var top = Num(region.Attribute("top")?.Value);
             var drawing = items.Bytes(region.Element(Ws + "rendering")?.Attribute("item-idref")?.Value) is { } picture
@@ -285,6 +292,7 @@ public static partial class WorksheetDiff
                     list.Add(ReadGraphic(region, content, items, left, top));
                     break;
             }
+            if (list.Count > count) list[^1] = list[^1] with { Index = index };
         }
         // Say where each plot or picture is, by the nearest equation or text above it.
         for (var i = 0; i < list.Count; i++)
