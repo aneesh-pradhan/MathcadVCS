@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace MathcadVCS.Core;
 
 /// <param name="tempDir">Where <see cref="MakeTempCopy"/> writes; defaults to <see cref="TempCopies.DefaultDir"/>.</param>
@@ -34,12 +36,20 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     /// <summary>A readable temp-folder copy named after the worksheet and version time.</summary>
     public string MakeTempCopy(TrackedFile file, VersionEntry version)
     {
-        var dir = TempDir;
-        Directory.CreateDirectory(dir);
-        var baseName = Path.GetFileNameWithoutExtension(version.FileName);
-        var path = Path.Combine(dir, $"{baseName} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){Path.GetExtension(version.FileName)}");
-        return SaveCopy(file, version, path);
+        return SaveCopy(file, version, TempPath(version, Path.GetExtension(version.FileName)));
     }
+
+    /// <summary>A temp-folder web page that shows a stored version without Mathcad (see <see cref="WebReader"/>).</summary>
+    /// <param name="name">Shown as the sheet's name.</param>
+    public string MakeTempPage(TrackedFile file, VersionEntry version, string name)
+    {
+        var path = TempPath(version, ".html");
+        AtomicWrite(path, Encoding.UTF8.GetBytes(WebReader.Page(store.ReadVersion(file, version), name)));
+        return path;
+    }
+
+    private string TempPath(VersionEntry version, string extension) =>
+        Path.Combine(TempDir, $"{Path.GetFileNameWithoutExtension(version.FileName)} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){extension}");
 
     public static bool IsUntitled(string sourcePath) => !Path.IsPathRooted(sourcePath);
 

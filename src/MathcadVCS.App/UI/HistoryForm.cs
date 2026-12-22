@@ -21,6 +21,7 @@ internal sealed class HistoryForm : Form
     private readonly Label _path = new() { Dock = DockStyle.Top, AutoEllipsis = true, Height = 22, Padding = new Padding(4, 4, 4, 0) };
     private readonly TextBox _details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font(FontFamily.GenericMonospace, 9f) };
     private readonly Button _open = new() { Text = "Open copy in Mathcad", AutoSize = true };
+    private readonly Button _view = new() { Text = "View in browser", AutoSize = true };
     private readonly Button _saveAs = new() { Text = "Save copy as…", AutoSize = true };
     private readonly Button _restoreBtn = new() { Text = "Restore to original…", AutoSize = true };
     private readonly Button _compare = new() { Text = "Open in Worksheet Compare", AutoSize = true };
@@ -39,6 +40,7 @@ internal sealed class HistoryForm : Form
     private readonly CheckBox _onlyMarked = new() { Text = "Only labeled or pinned", AutoSize = true, Padding = new Padding(8, 5, 0, 0) };
     private readonly ToolStripMenuItem _menuLabel = new("Label…") { ShortcutKeyDisplayString = "F2" };
     private readonly ToolStripMenuItem _menuPin = new("Pin");
+    private readonly ToolStripMenuItem _menuView = new("View in browser");
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
     public HistoryForm(HistoryStore store, RestoreService restore, AppSettings settings, Func<IReadOnlyList<string>> openPaths,
@@ -65,12 +67,13 @@ internal sealed class HistoryForm : Form
 
         // Wraps onto a second row when the window is too narrow for every button (the default size is).
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(4), WrapContents = true };
-        buttons.Controls.AddRange([_open, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _settingsBtn, _onlyMarked]);
+        buttons.Controls.AddRange([_open, _view, _saveAs, _restoreBtn, _compare, _reveal, _labelBtn, _pinBtn, _gitBtn, _settingsBtn, _onlyMarked]);
 
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([
             _menuLabel, _menuPin, new ToolStripSeparator(),
             new ToolStripMenuItem("Open copy in Mathcad", null, (_, _) => OpenCopy()),
+            _menuView,
             new ToolStripMenuItem("Save copy as…", null, (_, _) => SaveCopyAs()),
             new ToolStripMenuItem("Restore to original…", null, (_, _) => RestoreSelected()),
             new ToolStripMenuItem("Show file", null, (_, _) => Reveal()),
@@ -114,6 +117,8 @@ internal sealed class HistoryForm : Form
         _versions.SelectedIndexChanged += (_, _) => UpdateSelection();
         _versions.DoubleClick += (_, _) => OpenCopy();
         _open.Click += (_, _) => OpenCopy();
+        _view.Click += (_, _) => ViewInBrowser();
+        _menuView.Click += (_, _) => ViewInBrowser();
         _saveAs.Click += (_, _) => SaveCopyAs();
         _restoreBtn.Click += (_, _) => RestoreSelected();
         _compare.Click += (_, _) => CompareSelected();
@@ -254,6 +259,7 @@ internal sealed class HistoryForm : Form
         var sel = SelectedVersions;
         var file = CurrentFile;
         _open.Enabled = _saveAs.Enabled = _reveal.Enabled = _labelBtn.Enabled = _pinBtn.Enabled = _menuLabel.Enabled = _menuPin.Enabled = sel.Count == 1;
+        _view.Enabled = _menuView.Enabled = sel is [var one] && WebReader.CanShow(one.FileName);
         _pinBtn.Text = _menuPin.Text = sel is [{ Pinned: true }] ? "Unpin" : "Pin";
         _restoreBtn.Enabled = sel.Count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) &&
                               !_settings.IsMathcadAutosaveFile(file.SourcePath);
@@ -350,6 +356,17 @@ internal sealed class HistoryForm : Form
             var path = _restore.MakeTempCopy(file, v);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             _status.Text = $"Opened a copy: {path}";
+        });
+    }
+
+    private void ViewInBrowser()
+    {
+        if (CurrentFile is not { } file || SelectedVersions is not [var v] || !WebReader.CanShow(v.FileName)) return;
+        Try(() =>
+        {
+            var path = _restore.MakeTempPage(file, v, $"{v.FileName} · {v.Label ?? KindLabel(v.Kind)}, {v.Time.LocalDateTime:g}");
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            _status.Text = $"Opened in your browser: {path}";
         });
     }
 

@@ -6,4 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\web\index.html" LogicalName="reader.html" />
+  </ItemGroup>
+
 </Project>

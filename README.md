@@ -55,6 +55,7 @@ your work.
   plot or picture is shown before and after, with the pixels that differ marked in red; click a picture to open it full
   size. From the window you can also:
   - open any version as a copy in Mathcad;
+  - **view** a version in your browser, without Mathcad (see [below](#reading-a-sheet-in-a-browser));
   - save a version somewhere else;
   - restore a version over the original (the current file is kept in history first, so you can undo a restore);
   - open two versions in Mathcad's own *Worksheet Compare* tool for a side-by-side view;
@@ -124,6 +125,9 @@ is never deleted, nor are copies opened from history (`%TEMP%\MathcadVCS`). `-Qu
 [web/index.html](web/index.html) is a demo that shows a worksheet without Mathcad. Open the file in a browser and drop a
 sheet on it: `.xmcd`, `.xmcdz`, or a stored version (`.xmcd.gz`). It is one page with no dependencies, and its security
 policy blocks all network requests, so a sheet can't leave the browser.
+
+*View in browser* in the history window opens a version in this reader: it writes a copy of the page with the sheet inside to
+`%TEMP%\MathcadVCS`, where it is deleted after 7 days.
 
 - Text, equations and pictures are laid out where Mathcad put them, and areas open and close. Equations are typeset
   from the sheet's XML, or can be shown as Mathcad drew them.

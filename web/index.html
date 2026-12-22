@@ -1021,7 +1021,10 @@ addEventListener("dragleave", e => { if (!e.relatedTarget) $("main").classList.r
 addEventListener("drop", e => { e.preventDefault(); $("main").classList.remove("drop"); openFile(e.dataTransfer.files[0]); });
 
 if (innerWidth < 800) $("zoom").value = "fit";
-notice("Read a Mathcad 15 sheet without Mathcad", "Open an .xmcd or .xmcdz file, or drop one here. The sheet is read in this browser tab and is never uploaded. You can search it, see its equation errors, and click a variable to see where it is defined and used.");
+// MathcadVCS puts a version from its history in the page.
+const given = $("given");
+if (given) open(Uint8Array.from(atob(given.textContent), c => c.charCodeAt(0)), given.dataset.name);
+else notice("Read a Mathcad 15 sheet without Mathcad", "Open an .xmcd or .xmcdz file, or drop one here. The sheet is read in this browser tab and is never uploaded. You can search it, see its equation errors, and click a variable to see where it is defined and used.");
 </script>
 </body>
 </html>
