@@ -285,6 +285,42 @@ public class RenameTests : IDisposable
     }
 
     [Fact]
+    public void An_unsaved_sheet_has_no_history_until_a_version_is_stored()
+    {
+        var s = new HistoryStore(_root);
+        var t0 = DateTimeOffset.Now;
+        var blank = s.TrackUntitled("Untitled:1", t0);
+        Assert.Empty(s.ListTracked());
+        Assert.Empty(s.ListVersions(blank));
+
+        // Saved before any snapshot: there is nothing to move.
+        Assert.Equal(0, s.MoveVersions(blank, s.Track(Path.Combine(_work, "lab1.xmcd"))));
+
+        var used = s.TrackUntitled("Untitled:2", t0);
+        Add(s, used, Fixtures.Worksheet("a"), t0);
+        Assert.Single(s.ListVersions(Assert.Single(s.ListTracked(), f => f.SourcePath == "Untitled:2")));
+    }
+
+    [Fact]
+    public void Empty_histories_of_unsaved_sheets_are_removed_and_others_kept()
+    {
+        var s = new HistoryStore(_root);
+        var used = s.TrackUntitled("Untitled:1", DateTimeOffset.Now);
+        Add(s, used, Fixtures.Worksheet("a"), DateTimeOffset.Now);
+        var named = s.Track(Path.Combine(_work, "lab1.xmcd"));
+        // As older builds left it: metadata and an empty versions folder.
+        var left = Path.Combine(_root, "Untitled_1_639335079263194663_b9241cbda1");
+        Directory.CreateDirectory(Path.Combine(left, "versions"));
+        File.Copy(Path.Combine(used.Directory, "source.json"), Path.Combine(left, "source.json"));
+
+        Assert.Equal(1, s.RemoveEmptyUntitled());
+
+        Assert.False(Directory.Exists(left));
+        Assert.Equal(new[] { named.Key, used.Key }.Order(), s.ListTracked().Select(f => f.Key).Order());
+        Assert.Equal(0, s.RemoveEmptyUntitled());
+    }
+
+    [Fact]
     public void First_save_moves_untitled_snapshots_into_the_named_history()
     {
         var s = new HistoryStore(_root);

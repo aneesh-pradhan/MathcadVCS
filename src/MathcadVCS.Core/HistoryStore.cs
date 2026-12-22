@@ -119,10 +119,32 @@ public sealed partial class HistoryStore
 
     /// <summary>
     /// History for a sheet that was never saved, named like "Untitled:1". Mathcad reuses those names, so each sheet
-    /// gets its own history, told apart by when it was first seen.
+    /// gets its own history, told apart by when it was first seen. Nothing is written until its first version is stored:
+    /// Mathcad opens a blank sheet at every start, and most are never used.
     /// </summary>
-    public TrackedFile TrackUntitled(string name, DateTimeOffset firstSeen) =>
-        TrackUnder(KeyFor($"{name}|{firstSeen.UtcTicks}"), name);
+    public TrackedFile TrackUntitled(string name, DateTimeOffset firstSeen)
+    {
+        var key = KeyFor($"{name}|{firstSeen.UtcTicks}");
+        return ToTracked(Path.Combine(Root, key), new SourceMeta(name));
+    }
+
+    /// <summary>Removes histories of never-saved sheets that hold no versions, which older builds left behind.</summary>
+    /// <returns>Number of histories removed.</returns>
+    public int RemoveEmptyUntitled()
+    {
+        lock (_gate)
+        {
+            var empty = ListTracked().Where(f => RestoreService.IsUntitled(f.SourcePath) && !HasVersions(f.Directory) &&
+                !System.IO.Directory.EnumerateFiles(f.Directory, "*", SearchOption.AllDirectories).Any(p => Path.GetFileName(p) is not ("source.json" or "index.jsonl"))).ToList();
+            var removed = 0;
+            foreach (var f in empty)
+            {
+                try { System.IO.Directory.Delete(f.Directory, recursive: true); removed++; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // next time
+            }
+            return removed;
+        }
+    }
 
     private TrackedFile TrackUnder(string key, string sourcePath, string? copiedFrom = null)
     {
@@ -271,6 +293,7 @@ public sealed partial class HistoryStore
     {
         lock (_gate)
         {
+            if (!System.IO.Directory.Exists(from.Directory)) return 0; // nothing was stored before the first save
             var moving = ListVersions(from);
             var target = ListVersions(to).ToList();
             var taken = target.Select(e => e.Id).ToHashSet();
@@ -481,6 +504,7 @@ public sealed partial class HistoryStore
                 // A save-free snapshot has the ID of what it was built on, which may be Mathcad's blank template.
                 DocumentId = kind == VersionKind.LiveExtract ? "" : DocumentId(bytes, ext) ?? "",
             };
+            if (RestoreService.IsUntitled(file.SourcePath)) TrackUnder(file.Key, file.SourcePath); // see TrackUntitled
             var path = VersionPath(file, entry);
             var tmp = path + ".tmp";
             File.WriteAllBytes(tmp, stored);

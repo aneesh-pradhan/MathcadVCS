@@ -36,6 +36,7 @@ internal sealed class TrayApp : ApplicationContext
         _validator = new WorksheetValidator(Directory.Exists(_settings.SchemaDir) ? _settings.SchemaDir : null);
         if (_validator.SchemaError is { } se) Log.Warn(se);
         _restore = new RestoreService(_store, _validator);
+        if (_store.RemoveEmptyUntitled() is > 0 and var empty) Log.Info($"Removed {empty} empty histories of sheets that were never saved");
 
         _iconOk = AppIcon.Create(AppIcon.Ok);
         _iconPaused = AppIcon.Create(AppIcon.Paused);
