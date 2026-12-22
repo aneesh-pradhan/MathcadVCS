@@ -99,6 +99,30 @@ public class RenameTests : IDisposable
     }
 
     [Fact]
+    public void Copy_knows_its_original_while_that_is_open()
+    {
+        var s = new HistoryStore(_root);
+        var hw3 = Sheet("hw3.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+        Open(s, hw3);
+        var hw4 = Path.Combine(_work, "hw4.xmcd");
+        File.Copy(hw3, hw4);
+
+        Assert.Equal(hw3, s.TrackOpened(hw4, inUse: [hw3]).File.CopiedFrom);
+    }
+
+    [Fact]
+    public void Of_several_sheets_with_one_id_the_original_is_the_one_with_the_same_content()
+    {
+        var s = new HistoryStore(_root);
+        var hw3 = Sheet("hw3.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+        Open(s, hw3);
+        Open(s, Sheet("hw4.xmcd", Fixtures.Worksheet("b", documentId: DocA))); // seen later, but its content differs
+        var copy = Sheet("hw3 copy.xmcd", Fixtures.Worksheet("a", documentId: DocA));
+
+        Assert.Equal(hw3, s.TrackOpened(copy).File.CopiedFrom);
+    }
+
+    [Fact]
     public void Same_document_with_different_content_is_not_taken_for_a_rename()
     {
         // hw3 was copied to start hw4, hw4 was edited, then hw3 was deleted: hw4 is still not hw3.

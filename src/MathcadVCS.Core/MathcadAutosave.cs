@@ -15,13 +15,13 @@ public static partial class MathcadAutosave
 {
     /// <summary>
     /// The path of the worksheet an autosave file belongs to, or null if the name isn't an encoded path or uses an
-    /// escape other than the three that are known (#C is ":", #S is "\", #D is ".").
+    /// escape other than the four that are known (#C is ":", #S is "\", #D is ".", ## is "#").
     /// </summary>
     public static string? SourcePath(string autosaveFileName)
     {
         var name = Path.GetFileNameWithoutExtension(autosaveFileName);
-        if (!name.Contains('#') || UnknownEscape().IsMatch(name)) return null;
-        var path = name.Replace("#C", ":").Replace("#S", "\\").Replace("#D", ".");
+        if (!name.Contains('#') || Escape().Replace(name, "").Contains('#')) return null;
+        var path = Escape().Replace(name, m => m.Value[1] switch { 'C' => ":", 'S' => "\\", 'D' => ".", _ => "#" });
         return Path.IsPathFullyQualified(path) ? path : null;
     }
 
@@ -65,8 +65,8 @@ public static partial class MathcadAutosave
         catch (Exception ex) when (ex is FormatException or InvalidDataException) { return "unreadable"; }
     }
 
-    [GeneratedRegex("#(?![CSD])")]
-    private static partial Regex UnknownEscape();
+    [GeneratedRegex("#[CSD#]")]
+    private static partial Regex Escape();
 
     [GeneratedRegex(@"^document(\d+)\.xmcd$", RegexOptions.IgnoreCase)]
     private static partial Regex DocumentNumber();

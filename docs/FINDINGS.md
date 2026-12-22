@@ -126,12 +126,13 @@ process to simulate a hang:
   this was tested on. Watched with it set to 1 minute:
   - It writes to `%APPDATA%\Mathsoft\Mathcad\14\Autosave`, only sheets with unsaved changes. The first files took over
     3 minutes to appear, after another edit; from then on they came every minute, without further edits.
-  - A saved sheet's file is named after its full path, `#C` for ":", `#S` for "\" and `#D` for ".":
-    `C#C#Shw#Shw3#Dxmcd.xmcd` is `C:\hw\hw3.xmcd`. How "#" itself or other characters are written is unknown. A never-saved
+  - A saved sheet's file is named after its full path, `#C` for ":", `#S` for "\", `#D` for "." and `##` for "#":
+    `C#C#Shw#Shw ##3#Dxmcd.xmcd` is `C:\hw\hw #3.xmcd`. Spaces and `( ) & _ +` are written as they are. A never-saved
     sheet's is `document2.xmcd` for Untitled:2.
   - The files are complete, with a correct digest, but have no `<rendering>` pictures. Otherwise an autosave and a
     snapshot of the same state differ only in item numbers and `<identityInfo>`.
-  - Closing the sheets through automation left the files there.
+  - Closing the sheets through automation left the files there. So did killing Mathcad, and on its next start Mathcad
+    did not offer them.
 - `<Mathcad>\DiffTool\xmcddiff.exe` ("Mathcad Worksheet Compare") accepts two file paths as arguments and opens them
   left and right.
 

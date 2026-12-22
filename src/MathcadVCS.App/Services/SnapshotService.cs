@@ -203,7 +203,7 @@ internal sealed class SnapshotService : IDisposable
             }
             st = new SheetState(file) { FirstSeen = now, ScanUntil = now + ScanAfterActivity };
             _sheets[ws.Key] = st;
-            if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.Baseline);
+            if (!ws.IsUntitled) CaptureDisk(st, ws.FullName, VersionKind.Baseline, ws.NeedsSave);
             Log.Info($"Tracking {ws.Key}");
         }
         st.LastSeenName = ws.Name;
@@ -413,7 +413,8 @@ internal sealed class SnapshotService : IDisposable
     };
 
     /// <summary>Stores the on-disk file if it changed since we last looked. Waits for the write to settle first.</summary>
-    private void CaptureDisk(SheetState st, string path, VersionKind kind)
+    /// <param name="unsavedChanges">For a baseline: the open sheet has changes that aren't in the file.</param>
+    private void CaptureDisk(SheetState st, string path, VersionKind kind, bool unsavedChanges = false)
     {
         FileInfo fi = new(path);
         if (!fi.Exists) return;
@@ -431,7 +432,9 @@ internal sealed class SnapshotService : IDisposable
         var firstLook = st.DiskStamp is null;
         st.DiskStamp = stamp;
         var validation = _validator.ValidateBytes(bytes, Path.GetExtension(path));
-        var entry = _store.Add(st.File, bytes, kind, validation);
+        var entry = kind == VersionKind.Baseline
+            ? _store.AddBaseline(st.File, bytes, validation, new DateTimeOffset(stamp.LastWriteTimeUtc).ToLocalTime(), unsavedChanges)
+            : _store.Add(st.File, bytes, kind, validation);
         if (!firstLook) st.PendingSnapshot = null; // the user saved; their file is current
         if (entry is null) return;
         Log.Info($"{kind} {path} -> {entry.Id} ({entry.Status})");

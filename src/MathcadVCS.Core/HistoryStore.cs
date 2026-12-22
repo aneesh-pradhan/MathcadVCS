@@ -158,19 +158,19 @@ public sealed partial class HistoryStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (Track(sourcePath), null); }
         var id = DocumentId(bytes, Path.GetExtension(sourcePath));
         var hash = ContentHash(bytes);
-        var busy = new HashSet<string>(inUse ?? [], StringComparer.OrdinalIgnoreCase) { sourcePath };
+        var busy = new HashSet<string>(inUse ?? [], StringComparer.OrdinalIgnoreCase);
 
         lock (_gate)
         {
             var candidates = ListTracked()
-                .Where(f => !RestoreService.IsUntitled(f.SourcePath) && !busy.Contains(f.SourcePath))
+                .Where(f => !RestoreService.IsUntitled(f.SourcePath) && f.Key != key)
                 .Select(f => (File: f, Versions: ListVersions(f)))
                 // A history of Mathcad's own autosave copies is not a sheet's history.
                 .Where(c => c.Versions.Any(v => v.Kind != VersionKind.MathcadAutosave))
                 .ToList();
 
             var moved = candidates
-                .Where(c => !File.Exists(c.File.SourcePath) && c.Versions.Any(v => v.ContentHash == hash) && IsDocument(c.File, c.Versions, id))
+                .Where(c => !busy.Contains(c.File.SourcePath) && !File.Exists(c.File.SourcePath) && c.Versions.Any(v => v.ContentHash == hash) && IsDocument(c.File, c.Versions, id))
                 .OrderByDescending(c => c.Versions[0].Time)
                 .Select(c => c.File)
                 .FirstOrDefault();
@@ -178,7 +178,9 @@ public sealed partial class HistoryStore
 
             var original = id is null ? null : candidates
                 .Where(c => File.Exists(c.File.SourcePath) && IsDocument(c.File, c.Versions, id))
-                .OrderByDescending(c => c.Versions[0].Time)
+                // Copies of one sheet share its ID; the one that held this exact content is the likeliest original.
+                .OrderByDescending(c => c.Versions.Any(v => v.ContentHash == hash))
+                .ThenByDescending(c => c.Versions[0].Time)
                 .Select(c => c.File.SourcePath)
                 .FirstOrDefault();
             return (TrackUnder(key, sourcePath, original), null);
@@ -486,6 +488,23 @@ public sealed partial class HistoryStore
             File.AppendAllText(Path.Combine(file.Directory, "index.jsonl"), JsonSerializer.Serialize(entry, Json) + Environment.NewLine);
             Prune(file);
             return entry;
+        }
+    }
+
+    /// <summary>
+    /// Stores the file of a sheet that was just found open. If the sheet already has unsaved changes, its file is older
+    /// than what is on screen, and maybe than versions already here (MathcadVCS was restarted, say). It is then dated when
+    /// it was written, and skipped if its content is held, so that it doesn't pass for the newest version after a crash.
+    /// </summary>
+    /// <returns>The stored entry, or null if it was a duplicate.</returns>
+    public VersionEntry? AddBaseline(TrackedFile file, byte[] bytes, ValidationResult validation, DateTimeOffset written, bool unsavedChanges)
+    {
+        if (!unsavedChanges) return Add(file, bytes, VersionKind.Baseline, validation);
+        lock (_gate)
+        {
+            var hash = ContentHash(bytes);
+            if (ListVersions(file).Any(v => v.ContentHash == hash)) return null;
+            return Add(file, bytes, VersionKind.Baseline, validation, time: written);
         }
     }
 

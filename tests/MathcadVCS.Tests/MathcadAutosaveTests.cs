@@ -20,7 +20,7 @@ public class MathcadAutosaveTests : IDisposable
     }
 
     private string AutosaveOf(string path) =>
-        Path.Combine(_work, "Autosave", path.Replace(".", "#D").Replace(":", "#C").Replace("\\", "#S") + ".xmcd");
+        Path.Combine(_work, "Autosave", path.Replace("#", "##").Replace(".", "#D").Replace(":", "#C").Replace("\\", "#S") + ".xmcd");
 
     private void Add(HistoryStore s, TrackedFile f, string text, VersionKind kind, DateTimeOffset at) =>
         s.Add(f, Fixtures.Bytes(text), kind, _validator.ValidateBytes(Fixtures.Bytes(text), ".xmcd"), time: at);
@@ -34,6 +34,8 @@ public class MathcadAutosaveTests : IDisposable
         // As Mathcad 15 wrote it.
         Assert.Equal(@"C:\Users\me\Temp\sheets\plotlive.xmcd", MathcadAutosave.SourcePath("C#C#SUsers#Sme#STemp#Ssheets#Splotlive#Dxmcd.xmcd"));
         Assert.Equal(@"\\server\hw\a b.xmcd", MathcadAutosave.SourcePath("#S#Sserver#Shw#Sa b#Dxmcd.xmcd"));
+        Assert.Equal(@"C:\Temp\hw #3 v1.2 (a&b)_x+y.xmcd", MathcadAutosave.SourcePath("C#C#STemp#Shw ##3 v1#D2 (a&b)_x+y#Dxmcd.xmcd"));
+        Assert.Equal(@"C:\C#Code\a.xmcd", MathcadAutosave.SourcePath("C#C#SC##Code#Sa#Dxmcd.xmcd")); // not "C" + ":" + "ode"
         Assert.Null(MathcadAutosave.SourcePath("C#C#Shw#Qodd#Dxmcd.xmcd")); // an escape not seen before
         Assert.Null(MathcadAutosave.SourcePath("hw#S3.xmcd"));
         Assert.Null(MathcadAutosave.SourcePath("document2.xmcd"));
@@ -63,6 +65,28 @@ public class MathcadAutosaveTests : IDisposable
         File.Move(sheet, renamed);
         var moved = s.TrackOpened(renamed).File;
         Assert.Equal(moved.Key, s.TrackAutosave(AutosaveOf(sheet), Fixtures.Bytes(text), T0.AddMinutes(1), []).Key);
+    }
+
+    [Fact]
+    public void The_file_of_a_sheet_found_with_unsaved_changes_does_not_pass_for_the_newest_version()
+    {
+        var s = new HistoryStore(_root);
+        var file = s.Track(Path.Combine(_work, "hw3.xmcd"));
+        var saved = Fixtures.Bytes(Fixtures.Worksheet("saved", documentId: DocA));
+        var valid = _validator.ValidateBytes(saved, ".xmcd");
+        AddAutosave(s, file, Fixtures.Worksheet("edited", documentId: DocA), T0.AddMinutes(5));
+        var newest = s.LatestGood(file)!.Id;
+
+        var baseline = s.AddBaseline(file, saved, valid, written: T0, unsavedChanges: true);
+        Assert.Equal(T0, baseline!.Time);
+        Assert.Equal(newest, s.LatestGood(file)!.Id);
+
+        // Found again after a restart: the file is already held.
+        Assert.Null(s.AddBaseline(file, saved, valid, written: T0, unsavedChanges: true));
+
+        // Without unsaved changes the file is what is on screen, so it is the newest version.
+        var reopened = s.AddBaseline(file, saved, valid, written: T0, unsavedChanges: false);
+        Assert.Equal(reopened!.Id, s.LatestGood(file)!.Id);
     }
 
     [Fact]
