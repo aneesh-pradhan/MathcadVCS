@@ -327,7 +327,7 @@ internal sealed class TrayApp : ApplicationContext
             ToolTipIcon.Warning, () => ShowHistory(e.File));
     }
 
-    private void OnCrash(CrashEvent e)
+    private async void OnCrash(CrashEvent e)
     {
         _tray.Icon = _iconAlert;
         var code = e.ExitCode is { } c ? $"0x{c:X8}" : "unknown";
@@ -352,7 +352,7 @@ internal sealed class TrayApp : ApplicationContext
             try
             {
                 var copy = _restore.MakeTempCopy(s.File, s.Latest!);
-                Process.Start(new ProcessStartInfo(copy) { UseShellExecute = true });
+                await MathcadLauncher.OpenAsync(copy, _settings);
                 Log.Info($"Opened recovered copy {copy}");
             }
             catch (Exception ex)

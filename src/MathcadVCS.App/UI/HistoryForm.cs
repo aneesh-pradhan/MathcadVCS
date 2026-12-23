@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MathcadVCS.App.Services;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.App.UI;
@@ -308,15 +309,16 @@ internal sealed class HistoryForm : Form
             diff.GraphicChanges().ToList());
     }
 
-    private void OpenCopy()
+    private async void OpenCopy()
     {
         if (CurrentFile is not { } file || SelectedVersions is not [var v]) return;
-        Try(() =>
+        try
         {
             var path = _restore.MakeTempCopy(file, v);
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-            _status.Text = $"Opened a copy: {path}";
-        });
+            await MathcadLauncher.OpenAsync(path, _settings);
+            if (!IsDisposed) _status.Text = $"Opened a copy: {path}";
+        }
+        catch (Exception ex) { Failed(ex); }
     }
 
     private void ViewInBrowser()
@@ -450,11 +452,13 @@ internal sealed class HistoryForm : Form
     private void Try(Action a)
     {
         try { a(); }
-        catch (Exception ex)
-        {
-            Log.Error("History action failed", ex);
-            MessageBox.Show(this, ex.Message, "MathcadVCS", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
+        catch (Exception ex) { Failed(ex); }
+    }
+
+    private void Failed(Exception ex)
+    {
+        Log.Error("History action failed", ex);
+        MessageBox.Show(IsDisposed ? null : this, ex.Message, "MathcadVCS", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     private sealed record FileItem(TrackedFile File, string Label)

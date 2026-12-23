@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using MathcadVCS.App;
+using MathcadVCS.App.Services;
 using MathcadVCS.Core;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -251,10 +252,10 @@ public sealed partial class HistoryPage : Page
     private void OpenCopy()
     {
         if (CurrentFile is not { } file || Selected is not [var v]) return;
-        Do(() =>
+        _ = Try(async () =>
         {
             var path = _restore.MakeTempCopy(file, v);
-            Shell.Open(path);
+            await MathcadLauncher.OpenAsync(path, _settings);
             return $"Opened a copy: {path}";
         });
     }

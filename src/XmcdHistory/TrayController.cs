@@ -48,7 +48,7 @@ internal sealed class TrayController
 
         _service = new SnapshotService(_store, validator, _settings);
         _tray = new TrayIcon(AppName, Calm, Menu, () => ShowHistory());
-        _notices = new Notices(_tray, a => Post(() => OnNoticeClicked(a)));
+        _notices = new Notices(_tray, a => Post(() => _ = OnNoticeClicked(a)));
         _service.StatusChanged += s => Post(() => OnStatus(s));
         _service.SnapshotStored += (_, _) => Post(() => _history?.OnVersionStored());
         _service.CorruptSaveDetected += e => Post(() => OnCorruptSave(e));
@@ -214,7 +214,7 @@ internal sealed class TrayController
 
     private static (string, NoticeAction) HistoryButton(TrackedFile? file) => ("Version history", NoticeAction.HistoryOf(file));
 
-    private void OnNoticeClicked(NoticeAction action)
+    private async Task OnNoticeClicked(NoticeAction action)
     {
         Log.Info($"Notification clicked: {action.Kind} {action.File} {action.Version}");
         // The notification may be days old: the worksheet or the version can be gone by now.
@@ -226,7 +226,7 @@ internal sealed class TrayController
                 case NoticeActionKind.OpenFolder: Shell.OpenFolder(AppSettings.DataDir); break;
                 case NoticeActionKind.OpenLog: Shell.Open(Log.PathName); break;
                 case NoticeActionKind.OpenCopy when file is not null && _store.ListVersions(file).FirstOrDefault(v => v.Id == action.Version) is { } version:
-                    Shell.Open(_restore.MakeTempCopy(file, version));
+                    await MathcadLauncher.OpenAsync(_restore.MakeTempCopy(file, version), _settings);
                     break;
                 default: ShowHistory(file); break;
             }
@@ -234,7 +234,7 @@ internal sealed class TrayController
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Log.Error("Notification action failed", ex);
-            _ = Tell($"That did not work: {ex.Message}");
+            await Tell($"That did not work: {ex.Message}");
         }
     }
 
@@ -265,7 +265,7 @@ internal sealed class TrayController
             try
             {
                 var copy = _restore.MakeTempCopy(file, version);
-                Shell.Open(copy);
+                await MathcadLauncher.OpenAsync(copy, _settings);
                 Log.Info($"Opened recovered copy {copy}");
             }
             catch (Exception ex)

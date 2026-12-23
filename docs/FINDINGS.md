@@ -13,6 +13,11 @@ access: the automation server and the file format were enough.
   behind, even for a while after the client has ended. Opening a sheet brings the hidden window back. So `MathcadBridge`
   releases everything after each poll; Mathcad then ends 0.3 s after it is closed, as it does without a client. Releasing
   doesn't close a Mathcad in use, not even one that was hidden and then reopened.
+- **Opening a `.xmcd` through Windows can fail when Mathcad is closed.** The file type runs `mathcad.exe /dde` and then sends
+  the file name as a DDE message. When Mathcad was slow to start (44 s), the message was lost every time: `ShellExecute`
+  reported success, but a hidden Mathcad without a sheet stayed behind. The same happens while Mathcad is starting.
+  `mathcad.exe <file>` works, but opens only the first of several files. `WorksheetOpener` therefore starts Mathcad with
+  the first file and sends the others once its window is there.
 - `Application`, `Worksheets` and `Worksheet` are dual interfaces and work with late binding (`dynamic`).
   Useful members:
   - `Worksheets.Count`, `Item(i)` (0-based), `Open(path)`
