@@ -98,6 +98,9 @@ Every push to `main` and every pull request is also built and tested by GitHub A
 (`.github/workflows/tests.yml`). Mathcad isn't installed there, so the tests that use its files are skipped; run
 `dotnet test` on a PC with Mathcad 15 to include them.
 
+The Microsoft Store package of XmcdHistory is built by `scripts/package.ps1`, or on GitHub under *Actions > Store package >
+Run workflow* (`.github/workflows/store-package.yml`), which keeps the `.msixupload` file with the run for 30 days.
+
 A standalone build:
 
 ```powershell

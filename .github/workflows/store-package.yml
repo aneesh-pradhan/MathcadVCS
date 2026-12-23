@@ -1,0 +1,43 @@
+name: Store package
+
+# Builds the file to upload to Partner Center (x64 and ARM64). Start it by hand for a release: Actions > Store package >
+# Run workflow. It also runs when the packaging itself changes, to notice when that breaks.
+# The package isn't signed (the Store does that), so no secrets are needed and Windows won't install it as it is.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/store-package.yml
+      - scripts/package.ps1
+      - src/XmcdHistory/Package.appxmanifest
+      - src/XmcdHistory/XmcdHistory.csproj
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet test tests/MathcadVCS.Tests
+      - name: Package
+        run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          path: artifacts/store/*.msixupload
+          archive: false # it is a zip file already
+          if-no-files-found: error
+          retention-days: 30
