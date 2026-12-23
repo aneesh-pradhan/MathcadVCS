@@ -156,6 +156,8 @@ Older builds kept these in `%LOCALAPPDATA%\MathcadVCS`. The first start of a new
 checks each file against the original. The old folder is left as it was; delete it when you like. If copying fails,
 MathcadVCS keeps using the old folder and tries again at its next start.
 
+The app sends nothing over the internet itself; only a Git export you choose to push leaves the PC. See the [privacy policy](docs/PRIVACY.md).
+
 Set the `MATHCADVCS_DATA` environment variable to use a different data folder (handy for testing).
 
 Everything below can be changed in the *Settings…* window; `settings.json` keys: `PollSeconds` (5), `AutoSnapshotSeconds` (120), `MaxVersionsPerFile` (2000; only unpinned automatic
