@@ -158,7 +158,7 @@ internal sealed class SnapshotService : IDisposable
             var exitCode = bridge.TakeExitCode();
             if (_sheets.Count > 0) HandleMathcadExit(exitCode);
             _openPaths = [];
-            SetStatus("Waiting for Mathcad 15…");
+            SetStatus(MathcadLauncher.FindExe(_settings) is null ? "Mathcad 15 not found" : "Waiting for Mathcad 15…");
             return;
         }
 

@@ -133,7 +133,25 @@
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <AutoSuggestBox x:Name="Search" PlaceholderText="Search worksheets" QueryIcon="Find" TextChanged="OnSearchChanged" />
+            <Grid ColumnSpacing="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <AutoSuggestBox x:Name="Search" PlaceholderText="Search worksheets" QueryIcon="Find" TextChanged="OnSearchChanged" />
+                <Button Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Padding="8" AutomationProperties.Name="Open worksheet files" ToolTipService.ToolTip="Open worksheet files">
+                    <FontIcon Glyph="&#xE8E5;" FontSize="16" />
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="OnFilesMenuOpening">
+                            <MenuFlyoutItem Text="View a worksheet file…" Click="OnViewFile" />
+                            <MenuFlyoutItem Text="Compare two worksheet files…" Click="OnCompareFiles" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="MenuAddSample" Text="Show a sample history" Click="OnAddSample" />
+                            <MenuFlyoutItem x:Name="MenuRemoveSample" Text="Remove the sample history" Click="OnRemoveSample" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
             <ListView x:Name="Sheets" Grid.Row="1" ItemTemplate="{StaticResource SheetTemplate}" SelectionMode="Single"
                       SelectionChanged="OnSheetSelected" AutomationProperties.Name="Worksheets" Margin="-4,0">
                 <ListView.ItemContainerTransitions>
@@ -187,7 +205,7 @@
                     </ListView.GroupStyle>
                     <ListView.ContextFlyout>
                         <MenuFlyout x:Name="VersionMenu" Opening="OnVersionMenuOpening">
-                            <MenuFlyoutItem Text="Open copy in Mathcad" Click="OnOpenCopy" />
+                            <MenuFlyoutItem x:Name="MenuOpen" Text="Open copy in Mathcad" Click="OnOpenCopy" />
                             <MenuFlyoutItem x:Name="MenuView" Text="View in browser" Click="OnView" />
                             <MenuFlyoutItem x:Name="MenuCompare" Text="Compare with previous in browser" Click="OnCompareInBrowser" />
                             <MenuFlyoutSeparator />
@@ -251,6 +269,11 @@
                             <TextBlock x:Name="Heading" Style="{StaticResource SubtitleTextBlockStyle}" IsTextSelectionEnabled="True" />
                             <TextBlock x:Name="Facts" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                             <TextBlock x:Name="Location" Style="{StaticResource SecondaryText}" IsTextSelectionEnabled="True" />
+                        </StackPanel>
+                        <StackPanel x:Name="Welcome" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                            <Button Content="Show a sample history" Click="OnAddSample" Style="{StaticResource AccentButtonStyle}" />
+                            <Button Content="View a worksheet file…" Click="OnViewFile" />
+                            <Button x:Name="FindMathcad" Content="Find Mathcad…" Click="OnSettings" />
                         </StackPanel>
                         <InfoBar x:Name="Problems" IsClosable="False" />
                         <StackPanel>

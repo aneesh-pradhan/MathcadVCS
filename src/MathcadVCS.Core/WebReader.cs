@@ -75,10 +75,23 @@ public static class WebReader
     private static string Embed(string id, ReaderSheet sheet) =>
         $"<script type=\"text/plain\" id=\"{id}\" data-name=\"{WebUtility.HtmlEncode(sheet.Name)}\">{Convert.ToBase64String(sheet.Bytes)}</script>\n";
 
-    private static string Insert(string sheets)
+    /// <summary>The XML of the page's own sample sheet.</summary>
+    public static string SampleSheet()
+    {
+        var page = ReadPage();
+        var start = page.IndexOf(Before, StringComparison.Ordinal) + Before.Length;
+        return page[start..page.IndexOf("</script>", start, StringComparison.Ordinal)].Trim();
+    }
+
+    private static string ReadPage()
     {
         using var stream = typeof(WebReader).Assembly.GetManifestResourceStream("reader.html")!;
-        var page = new StreamReader(stream, Encoding.UTF8).ReadToEnd();
+        return new StreamReader(stream, Encoding.UTF8).ReadToEnd();
+    }
+
+    private static string Insert(string sheets)
+    {
+        var page = ReadPage();
         var at = page.IndexOf(Before, StringComparison.Ordinal);
         if (at < 0) throw new InvalidOperationException("The reader page has no place for a sheet.");
         return page.Insert(at, sheets);

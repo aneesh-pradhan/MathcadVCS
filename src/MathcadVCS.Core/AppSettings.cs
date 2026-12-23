@@ -71,6 +71,7 @@ public sealed class AppSettings
     public static string SettingsPath => Path.Combine(DataDir, "settings.json");
 
     public string ResolvedHistoryDir => string.IsNullOrWhiteSpace(HistoryDir) ? Path.Combine(DataDir, "history") : HistoryDir;
+    public string MathcadExePath => Path.Combine(MathcadDir, "mathcad.exe");
     public string SchemaDir => Path.Combine(MathcadDir, "schema");
     public string DiffToolPath => Path.Combine(MathcadDir, "DiffTool", "xmcddiff.exe");
     /// <summary>Mathcad's blank worksheet template; the base for a save-free snapshot of a never-saved sheet.</summary>
@@ -153,7 +154,7 @@ public sealed class AppSettings
     public IReadOnlyList<string> Warnings()
     {
         var warnings = new List<string>();
-        if (IsRootedFolder(MathcadDir) && !File.Exists(Path.Combine(MathcadDir, "mathcad.exe")))
+        if (IsRootedFolder(MathcadDir) && !File.Exists(MathcadExePath))
             warnings.Add($"mathcad.exe was not found in {MathcadDir}. Schema checks and Worksheet Compare need the right folder.");
         if (MathcadAutosaveDir.Length > 0 && IsRootedFolder(MathcadAutosaveDir) && !Directory.Exists(MathcadAutosaveDir))
             warnings.Add($"Mathcad's autosave folder {MathcadAutosaveDir} does not exist (yet); nothing will be copied until it does.");

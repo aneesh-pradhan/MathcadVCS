@@ -187,7 +187,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md) for how Mathcad 15's automation interfa
 ```
 src/MathcadVCS.Core   validation, digest, history store, restore (no Windows/COM dependencies; unit-tested)
 src/MathcadVCS.App    tray app: COM bridge to Mathcad, poll loop, history window
-src/XmcdHistory       the same app on WinUI 3, in progress: tray icon, history window, settings, Git export and notifications so far; shares the COM bridge and poll loop
+src/XmcdHistory       the same app on WinUI 3, in progress: tray icon, history window, settings, Git export and notifications so far. Without Mathcad it can show and compare worksheet files and a sample history; shares the COM bridge and poll loop
 web/index.html        worksheet reader for the browser (demo, with a sample sheet built in)
 tests/                xUnit tests (those that need a local Mathcad install are skipped without one)
 ```

@@ -245,7 +245,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
     private static string SafeFileName(TrackedFile file)
     {
         var name = Path.GetFileName(file.SourcePath);
-        if (string.IsNullOrEmpty(name) || RestoreService.IsUntitled(file.SourcePath)) name = file.SourcePath + ".xmcd";
+        if (string.IsNullOrEmpty(name) || (RestoreService.IsUntitled(file.SourcePath) && !SampleHistory.IsSample(file))) name = file.SourcePath + ".xmcd";
         name = string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
         return Path.HasExtension(name) ? name : name + ".xmcd";
     }

@@ -54,7 +54,7 @@ public static class VersionText
     /// </summary>
     /// <param name="versions">The sheet's versions, newest first.</param>
     public static string Sheet(TrackedFile file, IReadOnlyList<VersionEntry> versions) =>
-        RestoreService.IsUntitled(file.SourcePath) && versions.Count > 0
+        RestoreService.IsUntitled(file.SourcePath) && !SampleHistory.IsSample(file) && versions.Count > 0
             ? $"{file.DisplayName} of {versions[^1].Time.LocalDateTime:g}" : file.DisplayName;
 
     /// <summary>A number of seconds as "45 s", "2 min" or "1 min 30 s".</summary>

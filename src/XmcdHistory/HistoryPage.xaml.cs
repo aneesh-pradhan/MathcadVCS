@@ -39,7 +39,12 @@ public sealed partial class HistoryPage : Page
     private List<VersionEntry> Selected =>
         Versions.SelectedItems.OfType<VersionRow>().Select(r => r.Version).OrderByDescending(v => v.Time).ToList();
 
-    public void ShowServiceStatus(string status) => ServiceStatus.Text = status;
+    public void ShowServiceStatus(string status)
+    {
+        ServiceStatus.Text = status;
+        ShowDetails(); // Mathcad may have been found
+        UpdateFolderButtons();
+    }
 
     public void Reload(TrackedFile? select = null)
     {
@@ -51,7 +56,11 @@ public sealed partial class HistoryPage : Page
     private void OnSettings(object sender, RoutedEventArgs e) => _showSettings();
 
     /// <summary>A setting changed: the buttons that depend on the Mathcad folders may too.</summary>
-    public void OnSettingsChanged() => UpdateFolderButtons();
+    public void OnSettingsChanged()
+    {
+        ShowDetails();
+        UpdateFolderButtons();
+    }
 
     public void OnVersionStored() => Reload();
 
@@ -94,7 +103,8 @@ public sealed partial class HistoryPage : Page
 
     private void OnVersionDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is VersionRow) OpenCopy(); // not the empty space or a heading
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not VersionRow) return; // the empty space or a heading
+        if (MathcadLauncher.CanOpen(_settings)) OpenCopy(); else OnView(sender, e);
     }
 
     private void OnVersionRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -108,6 +118,7 @@ public sealed partial class HistoryPage : Page
         foreach (var item in VersionMenu.Items) item.IsEnabled = one;
         if (Selected is not [var v]) return;
         MenuView.IsEnabled = MenuCompare.IsEnabled = WebReader.CanShow(v.FileName);
+        MenuOpen.IsEnabled = OpenButton.IsEnabled;
         MenuRestore.IsEnabled = RestoreButton.IsEnabled;
         MenuPin.Text = PinButton.Label;
     }
@@ -115,6 +126,7 @@ public sealed partial class HistoryPage : Page
     private void UpdateFolderButtons()
     {
         var (file, count) = (CurrentFile, Selected.Count);
+        OpenButton.IsEnabled = count == 1 && MathcadLauncher.CanOpen(_settings);
         RestoreButton.IsEnabled = count == 1 && file is not null && !RestoreService.IsUntitled(file.SourcePath) && !_settings.IsMathcadAutosaveFile(file.SourcePath);
         CompareButton.IsEnabled = count is 1 or 2 && File.Exists(_settings.DiffToolPath);
     }
@@ -122,12 +134,13 @@ public sealed partial class HistoryPage : Page
     private async void ShowDetails()
     {
         var (file, sel) = (CurrentFile, Selected);
-        var key = string.Join("|", sel.Select(v => $"{v.Id} {v.Label} {v.Pinned}").Prepend($"{file?.SourcePath} {_allSheets.Count > 0}"));
+        var mathcad = _allSheets.Count > 0 || MathcadLauncher.CanOpen(_settings); // only matters while there is nothing to show
+        var key = string.Join("|", sel.Select(v => $"{v.Id} {v.Label} {v.Pinned}").Prepend($"{file?.SourcePath} {_allSheets.Count > 0} {mathcad}"));
         if (key == _detailsOf) return;
         _detailsOf = key;
         var shown = ++_detailsShown;
         var one = sel.Count == 1;
-        OpenButton.IsEnabled = LabelButton.IsEnabled = PinButton.IsEnabled = SaveButton.IsEnabled = RevealButton.IsEnabled = one;
+        LabelButton.IsEnabled = PinButton.IsEnabled = SaveButton.IsEnabled = RevealButton.IsEnabled = one;
         ViewButton.IsEnabled = sel.Count is 1 or 2 && sel.All(v => WebReader.CanShow(v.FileName));
         ViewButton.Label = sel.Count == 2 ? "Compare" : "View";
         ToolTipService.SetToolTip(ViewButton, sel.Count == 2 ? "Show both versions side by side in your browser" : "Show this version in your browser, without Mathcad");
@@ -139,13 +152,18 @@ public sealed partial class HistoryPage : Page
         Pictures.ItemsSource = null;
         Problems.IsOpen = Message.IsOpen = false; // what it said was about the last selection
         Busy.Visibility = Visibility.Collapsed;
+        Welcome.Visibility = _allSheets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        FindMathcad.Visibility = mathcad ? Visibility.Collapsed : Visibility.Visible;
         ChangesTitle.Text = ChangesSummary.Text = Facts.Text = Location.Text = "";
         DetailScroll.ChangeView(null, 0, null, disableAnimation: true);
 
         if (file is null || sel.Count == 0)
         {
             Heading.Text = file is not null ? "No versions to show" : _allSheets.Count > 0 ? "No worksheet matches" : "No worksheets yet";
-            Facts.Text = file is not null ? "" : _allSheets.Count > 0 ? "Try another search." : "Open or save a worksheet in Mathcad 15 and its versions appear here.";
+            Facts.Text = file is not null ? "" : _allSheets.Count > 0 ? "Try another search."
+                : mathcad ? "Open or save a worksheet in Mathcad 15 and its versions appear here."
+                : "Mathcad 15 was not found on this PC. XmcdHistory records worksheets while you work on them in Mathcad 15.\n" +
+                  "Without it, you can still view and compare worksheet files.";
             return;
         }
         Location.Text = file.SourcePath +
@@ -284,6 +302,52 @@ public sealed partial class HistoryPage : Page
             return "Opened in your browser.";
         });
     }
+
+    private async void OnViewFile(object sender, RoutedEventArgs e) => await Try(async () =>
+    {
+        if (await PickWorksheet("Choose a worksheet to view") is not { } path) return null;
+        Shell.Open(_restore.MakeTempPage(path));
+        return $"Opened {Path.GetFileName(path)} in your browser.";
+    });
+
+    private async void OnCompareFiles(object sender, RoutedEventArgs e) => await Try(async () =>
+    {
+        if (await PickWorksheet("Choose the older worksheet") is not { } older) return null;
+        if (await PickWorksheet($"Choose the worksheet to compare with {Path.GetFileName(older)}") is not { } newer) return null;
+        Shell.Open(await Task.Run(() => _restore.MakeTempComparison(older, newer)));
+        return "Opened in your browser.";
+    });
+
+    private async Task<string?> PickWorksheet(string title)
+    {
+        var picker = new FileOpenPicker(_window) { Title = title };
+        foreach (var type in new[] { ".xmcd", ".xmcdz" }) picker.FileTypeFilter.Add(type);
+        return (await picker.PickSingleFileAsync())?.Path;
+    }
+
+    private void OnAddSample(object sender, RoutedEventArgs e) => Do(() =>
+    {
+        var file = SampleHistory.Add(_store, new WorksheetValidator(null), DateTimeOffset.Now);
+        OnlyMarked.IsChecked = false;
+        Reload(file);
+        return null;
+    });
+
+    private TrackedFile? Sample => _allSheets.Find(s => SampleHistory.IsSample(s.File))?.File;
+
+    private void OnFilesMenuOpening(object? sender, object e)
+    {
+        MenuAddSample.Visibility = Sample is null ? Visibility.Visible : Visibility.Collapsed;
+        MenuRemoveSample.Visibility = Sample is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnRemoveSample(object sender, RoutedEventArgs e) => Do(() =>
+    {
+        if (Sample is not { } sample) return null;
+        _store.Forget(sample);
+        Reload();
+        return "The sample history was removed.";
+    });
 
     private void OnWorksheetCompare(object sender, RoutedEventArgs e)
     {

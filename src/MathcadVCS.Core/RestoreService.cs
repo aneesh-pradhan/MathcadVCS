@@ -58,6 +58,30 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
         return path;
     }
 
+    /// <summary>A temp-folder web page that shows any worksheet file.</summary>
+    public string MakeTempPage(string worksheet)
+    {
+        var path = Path.Combine(TempDir, $"{Stem(worksheet)}.html");
+        AtomicWrite(path, Encoding.UTF8.GetBytes(WebReader.Page(ForReader(worksheet, Path.GetFileName(worksheet)))));
+        return path;
+    }
+
+    /// <summary>A temp-folder web page that shows two worksheet files side by side.</summary>
+    public string MakeTempComparison(string older, string newer)
+    {
+        var sameName = Path.GetFileName(older).Equals(Path.GetFileName(newer), StringComparison.OrdinalIgnoreCase);
+        string Name(string path) => sameName ? path : Path.GetFileName(path);
+        var page = WebReader.ComparePage(ForReader(older, Name(older)), ForReader(newer, Name(newer)));
+        var path = Path.Combine(TempDir, $"{Stem(older)} and {Stem(newer)}.html");
+        AtomicWrite(path, Encoding.UTF8.GetBytes(page));
+        return path;
+    }
+
+    private static ReaderSheet ForReader(string worksheet, string name) =>
+        new(WorksheetValidator.ReadShared(worksheet), Path.GetExtension(worksheet), name);
+
+    private static string Stem(string path) => Path.GetFileNameWithoutExtension(path) is { Length: > 80 } name ? name[..80] : Path.GetFileNameWithoutExtension(path);
+
     private ReaderSheet ForReader(TrackedFile file, VersionEntry version, string name) =>
         new(store.ReadVersion(file, version), Path.GetExtension(version.FileName), name);
 
