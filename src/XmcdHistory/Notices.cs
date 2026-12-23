@@ -9,7 +9,7 @@ namespace XmcdHistory;
 /// <summary>A notification. Clicking it, not one of its buttons, does <paramref name="Click"/>.</summary>
 internal sealed record Notice(string Title, string Text, NoticeIcon Icon, NoticeAction Click)
 {
-    public IReadOnlyList<(string Label, NoticeAction Action)> Buttons { get; init; } = [];
+    public (string Label, NoticeAction Action)[] Buttons { get; init; } = [];
     /// <summary>A newer notice with the same tag about the same worksheet replaces this one.</summary>
     public string Tag { get; init; } = "";
     /// <summary>For news that is soon out of date; Windows otherwise keeps notifications for three days.</summary>

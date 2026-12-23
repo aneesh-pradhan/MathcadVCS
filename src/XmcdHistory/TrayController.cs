@@ -96,7 +96,7 @@ internal sealed class TrayController
         catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Error("Cleaning up old copies failed", ex); }
     }
 
-    private IReadOnlyList<TrayMenuItem> Menu() =>
+    private TrayMenuItem[] Menu() =>
     [
         new(_status),
         TrayMenuItem.Separator,
