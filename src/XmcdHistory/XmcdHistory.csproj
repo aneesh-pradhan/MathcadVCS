@@ -8,7 +8,6 @@
     <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
-    <SelfContained>false</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>XmcdHistory</AssemblyName>
@@ -17,11 +16,24 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <UseWinUI>true</UseWinUI>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <!-- Runs from its folder for now, with the Windows App SDK next to it, so nothing needs to be installed. -->
-    <WindowsPackageType>None</WindowsPackageType>
+    <!-- The Windows App SDK comes with the app, so it needs no installation. -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <!-- COM interop: we use [ComImport] interfaces and `dynamic` late binding against Mathcad's out-of-process server. -->
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+  </PropertyGroup>
+
+  <!-- Normally the app runs from its folder. scripts/package.ps1 builds the Store package, which also brings .NET along. -->
+  <PropertyGroup Condition="'$(Packaged)' != 'true'">
+    <SelfContained>false</SelfContained>
+    <WindowsPackageType>None</WindowsPackageType>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Packaged)' == 'true'">
+    <SelfContained>true</SelfContained>
+    <WindowsPackageType>MSIX</WindowsPackageType>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <GenerateAppxPackageOnBuild>true</GenerateAppxPackageOnBuild>
+    <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
+    <AppxBundle>Never</AppxBundle>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,6 +48,7 @@
     <Compile Include="..\MathcadVCS.App\Log.cs" Link="Log.cs" />
     <Compile Include="..\MathcadVCS.App\Startup.cs" Link="Startup.cs" />
     <Content Include="Assets\*.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Package\*.png" Condition="'$(Packaged)' == 'true'" />
   </ItemGroup>
 
 </Project>

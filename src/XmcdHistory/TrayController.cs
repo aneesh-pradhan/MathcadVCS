@@ -119,7 +119,7 @@ internal sealed class TrayController
         new("Settings", ShowSettings),
         new("Open history folder", () => Shell.OpenFolder(_store.Root)),
         new("Open log", () => Shell.Open(Log.PathName)),
-        new("Start with Windows", ToggleStartup) { Checked = Startup.IsRegistered && !Startup.IsOffInWindows },
+        new("Start with Windows", ToggleStartup) { Checked = SignInStart.IsOn },
         TrayMenuItem.Separator,
         new("Exit", Exit),
     ];
@@ -155,7 +155,7 @@ internal sealed class TrayController
 
     private void ToggleStartup()
     {
-        try { Shell.StartWithWindows(!Startup.IsRegistered || Startup.IsOffInWindows); }
+        try { Shell.StartWithWindows(!SignInStart.IsOn); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Log.Error("Changing the startup entry failed", ex);
@@ -370,9 +370,9 @@ internal static class Shell
     /// <summary>Turns starting at sign-in on or off. If the user turned it off in Windows, opens the page where they can turn it back on.</summary>
     public static void StartWithWindows(bool on)
     {
-        Startup.Register(on);
+        SignInStart.Set(on);
         Log.Info($"Start with Windows: {(on ? "on" : "off")}");
-        if (on && Startup.IsOffInWindows) Open("ms-settings:startupapps");
+        if (on && SignInStart.IsOffInWindows) Open("ms-settings:startupapps");
     }
 
     public static void Reveal(string path) => Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Store package, built by scripts/package.ps1. Identity and PublisherDisplayName are placeholders: replace them with the
+  values Partner Center shows under "Product identity" once the name is reserved.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap com desktop rescap">
+
+  <Identity Name="XmcdHistory.Placeholder" Publisher="CN=XmcdHistory-Placeholder" Version="1.0.0.0" />
+
+  <Properties>
+    <DisplayName>XmcdHistory</DisplayName>
+    <PublisherDisplayName>Placeholder</PublisherDisplayName>
+    <Logo>Assets\Package\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="$targetentrypoint$">
+      <uap:VisualElements DisplayName="XmcdHistory" Description="Version history for Mathcad 15 worksheets" BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Package\Square150x150Logo.png" Square44x44Logo="Assets\Package\Square44x44Logo.png" />
+      <Extensions>
+        <!-- The TaskId is also in SignInStart.cs. -->
+        <desktop:Extension Category="windows.startupTask" Executable="XmcdHistory.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="XmcdHistoryStartup" Enabled="false" DisplayName="XmcdHistory" />
+        </desktop:Extension>
+        <!-- Clicking a notification starts the app if it isn't running. -->
+        <desktop:Extension Category="windows.toastNotificationActivation">
+          <desktop:ToastNotificationActivation ToastActivatorCLSID="7B0E5C52-3D0B-4E0C-9C39-6A2F1D8E4B77" />
+        </desktop:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="XmcdHistory.exe" Arguments="----AppNotificationActivated:" DisplayName="XmcdHistory notifications">
+              <com:Class Id="7B0E5C52-3D0B-4E0C-9C39-6A2F1D8E4B77" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <!-- A desktop app: it reads worksheets from Mathcad through COM. -->
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

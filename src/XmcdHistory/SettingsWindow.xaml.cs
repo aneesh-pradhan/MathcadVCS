@@ -85,13 +85,14 @@ public sealed partial class SettingsWindow : Window
 
     private void FillStartup()
     {
-        var off = Startup.IsOffInWindows;
+        var off = SignInStart.IsOffInWindows;
         _filling = true;
-        StartWithWindows.IsOn = Startup.IsRegistered && !off;
+        StartWithWindows.IsOn = SignInStart.IsOn;
         _filling = false;
         StartupCard.Description = off ? "Turned off in Windows. You can only turn it back on in Windows Settings, under Apps > Startup."
-            : Startup.OtherCopy is { } other ? $"{other} starts when you sign in. Turn this on to start XmcdHistory instead."
-            : "Starts XmcdHistory in the system tray when you sign in.";
+            : SignInStart.OtherCopy is not { } other ? "Starts XmcdHistory in the system tray when you sign in."
+            : SignInStart.IsPackaged ? $"{other} starts when you sign in, and only one of the two can run. To use XmcdHistory instead, also turn {other} off in Windows Settings, under Apps > Startup."
+            : $"{other} starts when you sign in. Turn this on to start XmcdHistory instead.";
     }
 
     /// <summary>Saves and applies a change, or says why that's not possible and leaves the settings as they were.</summary>
