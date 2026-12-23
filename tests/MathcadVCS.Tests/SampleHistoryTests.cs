@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using MathcadVCS.Core;
 
 namespace MathcadVCS.Tests;
@@ -29,6 +30,40 @@ public class SampleHistoryTests : IDisposable
             Assert.NotEmpty(comparer.Compare(file, older, newer).Diff!.Items);
         var fix = Assert.Single(comparer.Compare(file, versions[1], versions[0]).Diff!.Items);
         Assert.Equal(ChangeKind.Changed, fix.Kind);
+    }
+
+    [MathcadFact]
+    public void Every_version_follows_Mathcads_schema()
+    {
+        var validator = new WorksheetValidator(Fixtures.MathcadSchemaDir);
+        Assert.True(validator.HasSchema, validator.SchemaError);
+        var file = SampleHistory.Add(_store, validator, Now);
+        Assert.All(_store.ListVersions(file), v => Assert.True(v.Status == ValidationStatus.Valid, $"{v.Kind}: {string.Join("; ", v.Messages)}"));
+    }
+
+    [Fact]
+    public void Refers_only_to_plots_and_pictures_it_holds()
+    {
+        XNamespace ws = "http://schemas.mathsoft.com/worksheet30";
+        var sheet = XDocument.Parse(WebReader.SampleSheet());
+        var items = sheet.Descendants(ws + "item").Select(i => (string)i.Attribute("item-id")!).ToHashSet();
+        Assert.All(sheet.Descendants().Attributes("item-idref"), a => Assert.Contains(a.Value, items));
+    }
+
+    [Fact]
+    public void Text_styles_name_a_character_set() // the schema calls it optional, but Mathcad refuses a sheet without it
+    {
+        XNamespace ws = "http://schemas.mathsoft.com/worksheet30";
+        var styles = XDocument.Parse(WebReader.SampleSheet()).Descendants(ws + "textStyle").Elements(ws + "inlineAttr").ToList();
+        Assert.NotEmpty(styles);
+        Assert.All(styles, s => Assert.NotNull(s.Attribute("font-charset")));
+    }
+
+    [Fact]
+    public void Has_a_plot_that_can_be_read()
+    {
+        var plot = Assert.Single(WorksheetDiff.ReadRegions(WebReader.SampleSheet()), r => r.Kind == "plot");
+        Assert.NotNull(plot.Graphic!.Plot?.Axes);
     }
 
     [Fact]

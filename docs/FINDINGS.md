@@ -80,6 +80,8 @@ This is the basis of auto-snapshots and of the close-guard in `SnapshotService`.
   xmlns="http://schemas.mathsoft.com/worksheet30">`.
 - Schemas ship in `<Mathcad>\schema\` (`worksheet30.xsd` imports `math30.xsd`, etc.).
   Validating with `XmlSchemaSet.Add("http://schemas.mathsoft.com/worksheet30", worksheet30.xsd)` works offline.
+- Mathcad is stricter than its schemas. A text style's `<inlineAttr>` without `font-charset` passes, but Mathcad then
+  refuses the sheet ("not a valid Mathcad XML worksheet"). The message can take several seconds to appear.
 - Every save writes `<?validation-md5-digest HEX?>` on line 2. **HEX = MD5 of the file text with that line (and its
   line break) removed.** This was confirmed on fresh Mathcad 15 saves. However, 4 of 9 templates Mathcad ships
   (`template\EN\*.xmct`) and PTC's diff-tool test files (worksheet format 2.0.2) do not match, and Mathcad opens them
