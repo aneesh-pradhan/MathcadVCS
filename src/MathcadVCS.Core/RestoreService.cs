@@ -12,6 +12,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     /// stored as a <see cref="VersionKind.PreRestore"/> version, so a restore can always be undone.
     /// The caller must make sure the worksheet is not open in Mathcad (Mathcad would overwrite it on its next save).
     /// </summary>
+    /// <exception cref="IOException">The file can't be replaced, for example because Mathcad has it open. Nothing was changed.</exception>
     public void RestoreToOriginal(TrackedFile file, VersionEntry version)
     {
         if (IsUntitled(file.SourcePath))
@@ -19,6 +20,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
         var bytes = store.ReadVersion(file, version);
         if (File.Exists(file.SourcePath))
         {
+            CheckReplaceable(file.SourcePath); // before anything is added to the history
             var current = WorksheetValidator.ReadShared(file.SourcePath);
             store.Add(file, current, VersionKind.PreRestore, validator.ValidateBytes(current, Path.GetExtension(file.SourcePath)),
                 note: $"On-disk file before restoring {version.Id}", force: true);
@@ -90,12 +92,46 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
 
     public static bool IsUntitled(string sourcePath) => !Path.IsPathRooted(sourcePath);
 
+    /// <summary>
+    /// Throws an error that says why if the file can't be replaced now. Mathcad keeps the worksheets it has open locked, so
+    /// this also finds one that was opened a moment ago. Waits briefly for programs that only read it, such as virus scanners.
+    /// </summary>
+    private static void CheckReplaceable(string path)
+    {
+        const int sharingViolation = unchecked((int)0x80070020);
+        var name = Path.GetFileName(path);
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
+            throw new IOException($"{name} is read-only, so it can't be replaced. Nothing was changed.");
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var alone = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                return;
+            }
+            catch (IOException ex) when (ex.HResult == sharingViolation)
+            {
+                if (attempt == 5)
+                    throw new IOException($"{name} is open in Mathcad or another program. Close it there first (don't save), then restore. Nothing was changed.", ex);
+                Thread.Sleep(100);
+            }
+        }
+    }
+
     private static void AtomicWrite(string path, byte[] bytes)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
         var tmp = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        File.WriteAllBytes(tmp, bytes);
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // the first error matters more
+            throw;
+        }
     }
 }

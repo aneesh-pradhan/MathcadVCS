@@ -197,4 +197,71 @@ public class RestoreServiceTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => new RestoreService(store, validator).RestoreToOriginal(f, v));
     }
 
+    [Fact]
+    public void Restore_of_a_file_open_elsewhere_says_so_and_changes_nothing()
+    {
+        var (restore, store, f, v, before) = WithOriginal();
+        using (new FileStream(f.SourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) // as Mathcad may hold it
+        {
+            var ex = Assert.Throws<IOException>(() => restore.RestoreToOriginal(f, v));
+            Assert.Contains("lab.xmcd is open in Mathcad or another program", ex.Message);
+        }
+        AssertUntouched(store, f, before);
+
+        restore.RestoreToOriginal(f, v); // works once it is closed
+        Assert.Equal(store.ReadVersion(f, v), File.ReadAllBytes(f.SourcePath));
+    }
+
+    [Fact]
+    public void Restore_waits_for_a_file_that_is_only_briefly_in_use()
+    {
+        var (restore, store, f, v, _) = WithOriginal();
+        var brief = new FileStream(f.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var release = new Timer(_ => brief.Dispose(), null, 100, Timeout.Infinite);
+        restore.RestoreToOriginal(f, v);
+        Assert.Equal(store.ReadVersion(f, v), File.ReadAllBytes(f.SourcePath));
+    }
+
+    [Fact]
+    public void Restore_of_a_read_only_file_says_so_and_changes_nothing()
+    {
+        var (restore, store, f, v, before) = WithOriginal();
+        File.SetAttributes(f.SourcePath, FileAttributes.ReadOnly);
+        try
+        {
+            var ex = Assert.Throws<IOException>(() => restore.RestoreToOriginal(f, v));
+            Assert.Contains("lab.xmcd is read-only", ex.Message);
+            AssertUntouched(store, f, before);
+        }
+        finally { File.SetAttributes(f.SourcePath, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void Failed_save_of_a_copy_leaves_no_temporary_file()
+    {
+        var (restore, store, f, v, before) = WithOriginal();
+        using (new FileStream(f.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.ThrowsAny<Exception>(() => restore.SaveCopy(f, v, f.SourcePath));
+        AssertUntouched(store, f, before);
+    }
+
+    private (RestoreService Restore, HistoryStore Store, TrackedFile File, VersionEntry Version, byte[] Original) WithOriginal()
+    {
+        var validator = new WorksheetValidator(null);
+        var store = new HistoryStore(Path.Combine(_root, "history"));
+        var original = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "sheets")).FullName, "lab.xmcd");
+        var before = Fixtures.Bytes(Fixtures.Worksheet("current"));
+        File.WriteAllBytes(original, before);
+        var f = store.Track(original);
+        var older = Fixtures.Bytes(Fixtures.Worksheet("older"));
+        var v = store.Add(f, older, VersionKind.UserSave, validator.ValidateBytes(older, ".xmcd"))!;
+        return (new RestoreService(store, validator), store, f, v, before);
+    }
+
+    private static void AssertUntouched(HistoryStore store, TrackedFile f, byte[] before)
+    {
+        Assert.Equal(before, File.ReadAllBytes(f.SourcePath));
+        Assert.Equal(f.SourcePath, Assert.Single(Directory.GetFileSystemEntries(Path.GetDirectoryName(f.SourcePath)!)));
+        Assert.DoesNotContain(store.ListVersions(f), e => e.Kind == VersionKind.PreRestore);
+    }
 }
