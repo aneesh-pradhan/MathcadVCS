@@ -236,6 +236,35 @@ public class RestoreServiceTests : IDisposable
         finally { File.SetAttributes(f.SourcePath, FileAttributes.Normal); }
     }
 
+    [Theory]
+    [InlineData("lab.mcd", ".xmcd", false)]   // Mathcad's old binary format; its snapshots are XML
+    [InlineData("lab.xmcdz", ".xmcd", false)] // zipped; its save-free snapshots are not
+    [InlineData("lab.xmcd", ".mcd", false)]
+    [InlineData("LAB.XMCD", ".xmcd", true)]
+    [InlineData("lab.xmct", ".xmcd", true)]   // a template is the same XML
+    public void Restore_never_puts_another_format_into_the_original(string name, string stored, bool allowed)
+    {
+        var validator = new WorksheetValidator(null);
+        var store = new HistoryStore(Path.Combine(_root, "history"));
+        var original = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "sheets")).FullName, name);
+        var before = Fixtures.Bytes("the original file");
+        File.WriteAllBytes(original, before);
+        var f = store.Track(original);
+        var bytes = Fixtures.Bytes(Fixtures.Worksheet("snapshot"));
+        var v = store.Add(f, bytes, VersionKind.AutoSnapshot, validator.ValidateBytes(bytes, stored), extension: stored)!;
+        var restore = new RestoreService(store, validator);
+
+        if (allowed)
+        {
+            restore.RestoreToOriginal(f, v);
+            Assert.Equal(bytes, File.ReadAllBytes(original));
+            return;
+        }
+        var ex = Assert.Throws<InvalidOperationException>(() => restore.RestoreToOriginal(f, v));
+        Assert.Contains("Save copy as", ex.Message);
+        AssertUntouched(store, f, before);
+    }
+
     [Fact]
     public void Failed_save_of_a_copy_leaves_no_temporary_file()
     {

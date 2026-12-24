@@ -84,7 +84,8 @@ your work.
 - Windows, with Mathcad 15 installed (default path `C:\Program Files (x86)\Mathcad\Mathcad 15`).
 - .NET 10 SDK to build. Running a published build needs the .NET 10 Desktop Runtime.
 - Worksheets saved as `.xmcd` (Mathcad 15's default). `.xmcdz` sheets are snapshotted and checked too. Legacy binary
-  `.mcd` files are versioned but can't be checked for integrity.
+  `.mcd` files are versioned but can't be checked for integrity. Snapshots of `.mcd` sheets, and save-free snapshots of `.xmcdz`
+  sheets, are stored as `.xmcd`: save them as a copy, as they can't be restored over the original.
 
 ## Build and run
 

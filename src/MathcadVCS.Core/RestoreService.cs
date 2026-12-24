@@ -17,6 +17,9 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     {
         if (IsUntitled(file.SourcePath))
             throw new InvalidOperationException("This sheet was never saved, so it has no original file. Use \"Save copy as…\" instead.");
+        var (stored, wanted) = (Path.GetExtension(version.FileName), Path.GetExtension(file.SourcePath));
+        if (!SameFormat(stored, wanted))
+            throw new InvalidOperationException($"This version is stored as {stored}, but {file.DisplayName} is a {wanted} file. Use \"Save copy as…\" instead. Nothing was changed.");
         var bytes = store.ReadVersion(file, version);
         if (File.Exists(file.SourcePath))
         {
@@ -91,6 +94,16 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
         Path.Combine(TempDir, $"{Path.GetFileNameWithoutExtension(version.FileName)} ({version.Time:yyyy-MM-dd HH.mm.ss} {version.Kind}){extension}");
 
     public static bool IsUntitled(string sourcePath) => !Path.IsPathRooted(sourcePath);
+
+    /// <summary>
+    /// Snapshots of .mcd sheets and save-free snapshots of .xmcdz sheets are plain XML (.xmcd), which must not end up in a file
+    /// of another format. A template (.xmct) is the same XML as a worksheet.
+    /// </summary>
+    private static bool SameFormat(string a, string b)
+    {
+        static string Format(string extension) => extension.ToLowerInvariant() is ".xmct" ? ".xmcd" : extension.ToLowerInvariant();
+        return Format(a) == Format(b);
+    }
 
     /// <summary>
     /// Throws an error that says why if the file can't be replaced now. Mathcad keeps the worksheets it has open locked, so
