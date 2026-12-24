@@ -73,7 +73,6 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         var top = Run(repo, ["rev-parse", "--show-toplevel"]).Trim().Replace('/', Path.DirectorySeparatorChar);
         var fileName = SafeFileName(file);
         var pathInRepo = Path.GetRelativePath(top, Path.Combine(repo, fileName)).Replace('\\', '/');
-        var fullPath = Path.Combine(top, pathInRepo.Replace('/', Path.DirectorySeparatorChar));
 
         var exported = ExportedVersions(top, file.Key);
         var all = store.ListVersions(file).OrderBy(v => v.Time).ToList();
@@ -91,10 +90,15 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
             if (!v.IsGood) { unreadable++; continue; }
             progress?.Report($"Committing {v.Time.LocalDateTime:g} ({committed + 1} of {todo.Count})…");
             var bytes = store.ReadVersion(file, v);
+            // A version in another format than the sheet gets a file of its own: lab.xmcdz.xmcd next to lab.xmcdz. Not lab.xmcd,
+            // which may be another sheet.
+            var format = Path.GetExtension(v.FileName);
+            var path = RestoreService.SameFormat(format, Path.GetExtension(fileName)) ? pathInRepo : pathInRepo + format.ToLowerInvariant();
+            var fullPath = Path.Combine(top, path.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
             File.WriteAllBytes(fullPath, bytes);
-            Run(top, ["add", "--", pathInRepo]);
-            if (TryRun(top, ["diff", "--cached", "--quiet", "--", pathInRepo]) is not null) // exit 0: nothing staged
+            Run(top, ["add", "--", path]);
+            if (TryRun(top, ["diff", "--cached", "--quiet", "--", path]) is not null) // exit 0: nothing staged
             {
                 unchanged++; // same bytes as the last commit of this file
                 continue;
@@ -104,7 +108,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
             File.WriteAllText(msgFile, message, new UTF8Encoding(false));
             try
             {
-                Run(top, ["commit", "-q", "-F", msgFile, "--", pathInRepo], CommitDates(v.Time));
+                Run(top, ["commit", "-q", "-F", msgFile, "--", path], CommitDates(v.Time));
             }
             finally { File.Delete(msgFile); }
             committed++;

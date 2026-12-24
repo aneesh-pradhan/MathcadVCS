@@ -99,7 +99,7 @@ public sealed class RestoreService(HistoryStore store, WorksheetValidator valida
     /// Snapshots of .mcd sheets and save-free snapshots of .xmcdz sheets are plain XML (.xmcd), which must not end up in a file
     /// of another format. A template (.xmct) is the same XML as a worksheet.
     /// </summary>
-    private static bool SameFormat(string a, string b)
+    internal static bool SameFormat(string a, string b)
     {
         static string Format(string extension) => extension.ToLowerInvariant() is ".xmct" ? ".xmcd" : extension.ToLowerInvariant();
         return Format(a) == Format(b);

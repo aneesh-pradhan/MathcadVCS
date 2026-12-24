@@ -128,6 +128,40 @@ public class GitExportTests : IDisposable
     }
 
     [Fact]
+    public void A_version_in_another_format_gets_a_file_of_its_own()
+    {
+        VersionEntry AddTo(TrackedFile file, string content, string extension, VersionKind kind, int minutes) =>
+            _store.Add(file, Fixtures.Bytes(content), kind, new(ValidationStatus.Valid, []), time: _t0.AddMinutes(minutes), extension: extension)!;
+        var zipped = _store.Track(@"C:\hw\lab.xmcdz");
+        var (zip1, live, zip2) = ("zip one", Fixtures.Worksheet("live"), "zip two");
+        AddTo(zipped, zip1, ".xmcdz", VersionKind.UserSave, 0);
+        AddTo(zipped, live, ".xmcd", VersionKind.LiveExtract, 5); // save-free snapshots are plain XML
+        AddTo(zipped, zip2, ".XMCDZ", VersionKind.UserSave, 10);
+        var other = _store.Track(@"C:\hw\lab.xmcd");             // a different sheet, exported to the same folder
+        AddTo(other, Fixtures.Worksheet("other"), ".xmcd", VersionKind.UserSave, 0);
+        var all = new GitExportOptions(Repo, ExportSelection.All);
+
+        Assert.Equal(3, Exporter().Export(zipped, all).Committed);
+        Assert.Equal(1, Exporter().Export(other, all).Committed);
+
+        Assert.Equal(zip2, Git("show", "HEAD:lab.xmcdz"));
+        Assert.Equal(live, Git("show", "HEAD:lab.xmcdz.xmcd"));
+        Assert.Equal(Fixtures.Worksheet("other"), Git("show", "HEAD:lab.xmcd"));
+        Assert.Equal("2", Git("rev-list", "--count", "HEAD", "--", "lab.xmcdz").Trim());
+        Assert.Equal("", Git("status", "--porcelain").Trim());
+        Assert.Equal("Already up to date.", Exporter().Export(zipped, all).Summary);
+    }
+
+    [Fact]
+    public void A_template_keeps_its_name_as_its_snapshots_have_the_same_format()
+    {
+        var template = _store.Track(@"C:\hw\report.xmct");
+        _store.Add(template, Fixtures.Bytes(Fixtures.Worksheet("a")), VersionKind.UserSave, new(ValidationStatus.Valid, []), time: _t0, extension: ".xmcd");
+        Exporter().Export(template, new GitExportOptions(Repo));
+        Assert.Equal(Fixtures.Worksheet("a"), Git("show", "HEAD:report.xmct"));
+    }
+
+    [Fact]
     public void A_label_added_after_export_is_tagged_next_time()
     {
         var v = Add("a", VersionKind.UserSave, 0);
