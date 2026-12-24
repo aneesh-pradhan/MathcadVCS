@@ -216,7 +216,7 @@ internal sealed class HistoryForm : Form
                     (v.Pinned ? "📌 " : "") + (v.Label ?? ""),
                     notes,
                 ]) { Tag = v, ToolTipText = notes };
-                if (!v.IsGood) item.ForeColor = AppIcon.Alert;
+                if (v.IsDamaged) item.ForeColor = AppIcon.Alert;
                 else if (v.Status == ValidationStatus.DigestMismatch) item.ForeColor = Color.DarkGoldenrod;
                 else if (v.Kind == VersionKind.UserSave || v.Label is not null) item.Font = new Font(_versions.Font, FontStyle.Bold);
                 item.Selected = keepIds.Contains(v.Id);
@@ -367,13 +367,13 @@ internal sealed class HistoryForm : Form
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var warn = v.IsGood ? "" : $"\n\nWarning: this version failed its integrity check ({v.Status}).";
+        var warn = !v.IsDamaged ? "" : $"\n\nWarning: this version failed its integrity check ({v.Status}).";
         if (v.Kind == VersionKind.LiveExtract)
             warn += "\n\nThis is a save-free snapshot: its equations are current as of that time, but text, plots and images " +
                     "come from an earlier version (see its note). Consider opening a copy first.";
         if (MessageBox.Show(this, $"Replace\n{file.SourcePath}\nwith the version from {v.Time.LocalDateTime:F}?\n\n" +
                 "The current file is saved in history first, so you can undo this." + warn,
-                "Restore version", MessageBoxButtons.OKCancel, v.IsGood ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK) return;
+                "Restore version", MessageBoxButtons.OKCancel, v.IsDamaged ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.OK) return;
         Try(() =>
         {
             _restore.RestoreToOriginal(file, v);

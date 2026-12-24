@@ -229,9 +229,9 @@ public sealed partial class HistoryPage : Page
     {
         var lines = v.Messages.Concat(v.RegionErrors).ToList();
         if (lines.Count == 0 && v.IsGood) return;
-        (Problems.Severity, Problems.Title) = !v.IsGood ? (InfoBarSeverity.Error, "This version is damaged")
+        (Problems.Severity, Problems.Title) = v.IsDamaged ? (InfoBarSeverity.Error, "This version is damaged")
             : v.RegionErrors.Count > 0 ? (InfoBarSeverity.Warning, "Mathcad reported equation errors when this was taken")
-            : (InfoBarSeverity.Informational, "Integrity check");
+            : (InfoBarSeverity.Informational, v.IsUncheckable ? "This file type can't be checked for damage" : "Integrity check");
         Problems.Message = string.Join("\n", lines.Take(8)) + (lines.Count > 8 ? $"\n…and {lines.Count - 8} more" : "");
         Problems.IsOpen = true;
     }
@@ -411,11 +411,11 @@ public sealed partial class HistoryPage : Page
             return null;
         }
         var text = $"This replaces\n{file.SourcePath}\nwith the version from {v.Time.LocalDateTime:F}.\n\nThe current file is saved in history first, so you can undo this.";
-        if (!v.IsGood) text += $"\n\nWarning: this version failed its integrity check ({VersionText.Status(v.Status)}).";
+        if (v.IsDamaged) text += $"\n\nWarning: this version failed its integrity check ({VersionText.Status(v.Status)}).";
         if (v.Kind == VersionKind.LiveExtract)
             text += "\n\nThis is a save-free snapshot: its equations are current as of that time, but text, plots and pictures come from an " +
                     "earlier version. Consider opening a copy first.";
-        if (!await Ask("Restore this version?", Wrapped(text), "Restore", defaultButton: v.IsGood ? ContentDialogButton.Primary : ContentDialogButton.Close)) return null;
+        if (!await Ask("Restore this version?", Wrapped(text), "Restore", defaultButton: v.IsDamaged ? ContentDialogButton.Close : ContentDialogButton.Primary)) return null;
         if (IsOpen()) throw new InvalidOperationException($"{file.DisplayName} was opened in Mathcad meanwhile. {closeFirst}");
         _restore.RestoreToOriginal(file, v);
         Log.Info($"Restored {v.Id} to {file.SourcePath}");

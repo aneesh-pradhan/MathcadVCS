@@ -153,6 +153,27 @@ public class GitExportTests : IDisposable
     }
 
     [Fact]
+    public void Old_mcd_files_are_exported_but_not_an_empty_one()
+    {
+        var old = _store.Track(@"C:\hw\old.mcd");
+        void Save(string content, int minutes)
+        {
+            var bytes = Fixtures.Bytes(content);
+            _store.Add(old, bytes, VersionKind.UserSave, _validator.ValidateBytes(bytes, ".mcd"), time: _t0.AddMinutes(minutes));
+        }
+        Save("", 0);
+        Save(".MCAD one\r\n", 5);
+        Save(".MCAD two\r\n", 10);
+
+        var result = Exporter().Export(old, new GitExportOptions(Repo));
+
+        Assert.Equal((2, 1), (result.Committed, result.SkippedUnreadable));
+        Assert.Equal(".MCAD two\r\n", Git("show", "HEAD:old.mcd")); // line endings kept
+        Assert.Contains("this file type can't be checked for damage", Git("log", "-1", "--format=%B"));
+        Assert.Equal("2026-09-01T14:05:00-07:00", Git("log", "--format=%aI", "--", ".gitattributes").Trim());
+    }
+
+    [Fact]
     public void A_template_keeps_its_name_as_its_snapshots_have_the_same_format()
     {
         var template = _store.Track(@"C:\hw\report.xmct");

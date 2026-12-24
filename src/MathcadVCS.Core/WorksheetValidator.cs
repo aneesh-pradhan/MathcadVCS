@@ -77,20 +77,23 @@ public sealed class WorksheetValidator
         return ValidateBytes(bytes, Path.GetExtension(path));
     }
 
+    /// <summary>Whether files with this extension can be checked: XML worksheets, not Mathcad's old binary .mcd.</summary>
+    public static bool CanCheck(string extension) => extension.ToLowerInvariant() is ".xmcd" or ".xmct" or ".xmcdz";
+
     public ValidationResult ValidateBytes(byte[] bytes, string extension)
     {
         extension = extension.ToLowerInvariant();
+        if (bytes.Length == 0) return new(ValidationStatus.Malformed, ["File is empty."]);
         if (extension == ".xmcdz")
         {
             try { bytes = ExtractXmcdz(bytes); }
             catch (Exception ex) { return new(ValidationStatus.Malformed, [$"Not a readable .xmcdz archive: {ex.Message}"]); }
         }
-        else if (extension is not (".xmcd" or ".xmct"))
+        else if (!CanCheck(extension))
         {
             return new(ValidationStatus.Unsupported, [$"'{extension}' files are not XML worksheets; only .xmcd/.xmcdz can be checked."]);
         }
 
-        if (bytes.Length == 0) return new(ValidationStatus.Malformed, ["File is empty."]);
         var text = DecodeText(bytes);
 
         // 1. Well-formed XML (plus schema validation in the same pass when available).

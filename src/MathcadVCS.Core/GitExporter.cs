@@ -81,13 +81,13 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         var todo = all.Where(v => !exported.ContainsKey(v.Id) && (lastExportedTime is null || v.Time > lastExportedTime) &&
                                   Selected(v, options.Selection)).ToList();
 
-        EnsureAttributes(top, todo.FirstOrDefault(v => v.IsGood)?.Time);
+        EnsureAttributes(top, todo.FirstOrDefault(v => !v.IsDamaged)?.Time);
 
         int committed = 0, unchanged = 0, unreadable = 0;
         foreach (var v in todo)
         {
             cancel.ThrowIfCancellationRequested();
-            if (!v.IsGood) { unreadable++; continue; }
+            if (v.IsDamaged) { unreadable++; continue; }
             progress?.Report($"Committing {v.Time.LocalDateTime:g} ({committed + 1} of {todo.Count})…");
             var bytes = store.ReadVersion(file, v);
             // A version in another format than the sheet gets a file of its own: lab.xmcdz.xmcd next to lab.xmcdz. Not lab.xmcd,
@@ -165,7 +165,7 @@ public sealed partial class GitExporter(HistoryStore store, string gitExe = "git
         if (changes.Count > 60) sb.Append($"… and {changes.Count - 60} more\n");
         if (v.RegionErrors.Count > 0) sb.Append($"\nEquation errors at the time: {string.Join("; ", v.RegionErrors.Take(5))}\n");
         if (v.Note is { Length: > 0 } note) sb.Append($"\n{note}\n");
-        sb.Append($"\nVersion recorded {v.Time:yyyy-MM-dd HH:mm:ss zzz}; integrity check: {v.Status}.\n");
+        sb.Append($"\nVersion recorded {v.Time:yyyy-MM-dd HH:mm:ss zzz}; {(v.IsUncheckable ? "this file type can't be checked for damage" : $"integrity check: {v.Status}")}.\n");
         sb.Append($"\n{Trailer}: {file.Key}/{v.Id}\n");
         return sb.ToString();
     }

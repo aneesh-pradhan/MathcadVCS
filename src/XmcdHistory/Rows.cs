@@ -23,8 +23,8 @@ public sealed class VersionRow(VersionEntry version)
     public string Title => Version.Label ?? VersionText.Kind(Version.Kind);
     public string Detail => $"{Version.Time.LocalDateTime:T}{(Version.Label is null ? "" : $" · {VersionText.Kind(Version.Kind)}")} · {Version.Size / 1024.0:0.0} KB";
     public bool Pinned => Version.Pinned;
-    public bool Damaged => !Version.IsGood;
-    public bool HasErrors => Version.IsGood && Version.RegionErrors.Count > 0;
+    public bool Damaged => Version.IsDamaged;
+    public bool HasErrors => !Version.IsDamaged && Version.RegionErrors.Count > 0;
     public string Glyph => Version.Kind switch
     {
         VersionKind.UserSave => "\uE74E",       // Save

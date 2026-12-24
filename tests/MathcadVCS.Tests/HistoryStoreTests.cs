@@ -33,6 +33,32 @@ public class HistoryStoreTests : IDisposable
         Assert.Equal(Fixtures.Worksheet("b"), Encoding.UTF8.GetString(s.ReadVersion(f, list[0])));
     }
 
+    [Theory]
+    [InlineData("lab.mcd", "binary", false)]          // can't be checked, which says nothing against it
+    [InlineData("lab.mcd", "", true)]                 // nothing in it, whatever the format
+    [InlineData("lab.xmcd", "not xml", true)]
+    [InlineData("lab.xmcd", "<html></html>", true)]   // not a worksheet
+    public void A_file_that_cant_be_checked_is_not_damaged(string name, string content, bool damaged)
+    {
+        var s = new HistoryStore(_root);
+        var f = s.Track(@"C:\hw\" + name);
+        var bytes = Fixtures.Bytes(content);
+        var v = s.Add(f, bytes, VersionKind.UserSave, _validator.ValidateBytes(bytes, Path.GetExtension(name)))!;
+        Assert.False(v.IsGood);
+        Assert.Equal(damaged, v.IsDamaged);
+    }
+
+    [Fact]
+    public void After_a_crash_a_newer_mcd_save_is_offered_before_an_older_snapshot()
+    {
+        var s = new HistoryStore(_root);
+        var f = s.Track(@"C:\hw\lab.mcd");
+        var (snapshot, save, t0) = (Fixtures.Bytes(Fixtures.Worksheet("a")), Fixtures.Bytes("binary"), DateTimeOffset.Now);
+        s.Add(f, snapshot, VersionKind.AutoSnapshot, _validator.ValidateBytes(snapshot, ".xmcd"), time: t0, extension: ".xmcd");
+        var saved = s.Add(f, save, VersionKind.UserSave, _validator.ValidateBytes(save, ".mcd"), time: t0.AddMinutes(1))!;
+        Assert.Equal(saved.Id, s.LatestGood(f)!.Id);
+    }
+
     [Fact]
     public void Skips_duplicate_content_even_if_mathcad_rewrote_identity_and_digest()
     {

@@ -58,6 +58,12 @@ public sealed record VersionEntry
     public string? DocumentId { get; init; }
 
     [JsonIgnore] public bool IsGood => ValidationRules.IsGood(Status);
+
+    /// <summary>Failed its integrity check. Not the same as !<see cref="IsGood"/>: an old .mcd file can't be checked at all.</summary>
+    [JsonIgnore] public bool IsDamaged => !IsGood && !IsUncheckable;
+
+    /// <summary>A file type that has no check, such as Mathcad's old binary .mcd. Nothing is known to be wrong with it.</summary>
+    [JsonIgnore] public bool IsUncheckable => Status == ValidationStatus.Unsupported && !WorksheetValidator.CanCheck(Path.GetExtension(FileName));
 }
 
 public sealed class TrackedFile
@@ -424,7 +430,8 @@ public sealed partial class HistoryStore
 
     public VersionEntry? Latest(TrackedFile file) => ListVersions(file).FirstOrDefault();
 
-    public VersionEntry? LatestGood(TrackedFile file) => ListVersions(file).FirstOrDefault(e => e.IsGood);
+    /// <summary>The newest version that isn't damaged, as far as that can be told.</summary>
+    public VersionEntry? LatestGood(TrackedFile file) => ListVersions(file).FirstOrDefault(e => !e.IsDamaged);
 
     /// <summary>Path of the stored file. Read it with <see cref="ReadVersion"/>: it may be compressed.</summary>
     public string VersionPath(TrackedFile file, VersionEntry e) =>
